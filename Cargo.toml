@@ -1,0 +1,48 @@
+[package]
+name = "larviterm"
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Terminal nativa para macOS con espacios divididos y estadísticas de agentes de IA"
+
+[features]
+# Solo para desarrollo: guiones de prueba y capturas de la propia ventana.
+automation = []
+
+[dependencies]
+# `runtime_shaders` compila los shaders Metal al arrancar: no hace falta Xcode completo.
+gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
+alacritty_terminal = "0.26"
+anyhow = "1"
+async-channel = "2"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+libc = "0.2"
+memchr = "2"
+objc = "0.2"
+rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+toml_edit = "0.25"
+unicode-width = "0.2"
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[lints.rust]
+# Las macros de `objc` 0.2 consultan un cfg antiguo.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }

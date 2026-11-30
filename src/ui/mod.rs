@@ -1,0 +1,17 @@
+pub mod changes;
+pub mod chrome;
+pub mod components;
+pub mod controls;
+pub mod dashboard;
+pub mod diff_view;
+pub mod edit;
+pub mod github_model;
+pub mod input;
+pub mod label;
+pub mod palette;
+pub mod projects;
+pub mod repo_model;
+pub mod sessions;
+pub mod settings;
+pub mod text_area;
+pub mod workspace;

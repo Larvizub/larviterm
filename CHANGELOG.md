@@ -1,0 +1,35 @@
+# Registro de cambios
+
+## 0.4.0
+
+- Historial de sesiones (⇧⌘H): panel a la derecha con tus sesiones de Claude Code, Codex y OpenCode, agrupadas por fecha.
+- Búsqueda en el texto de las conversaciones, sin distinguir acentos ni mayúsculas, con las coincidencias resaltadas.
+- Reanudar en una pestaña, dividiendo o en un espacio nuevo; en Claude Code también bifurcar. Si la sesión ya está abierta, lleva a su terminal.
+- Filtros por agente y por carpeta; «Ver sesiones de agentes» en el menú de cada proyecto.
+- El índice es local y privado, y se puede desactivar (lo borra) en Configuración → Agentes.
+- Los comandos que lanza Larviterm esperan a que el shell esté listo: ya no salen repetidos.
+- El teclado vuelve a la terminal tras usar el menú de un proyecto.
+
+## 0.3.0
+
+- Proyectos en la barra lateral: accesos directos a tus carpetas. Un clic abre una terminal en esa carpeta; con clic derecho se divide, se abre como espacio o con un agente.
+- Cada proyecto muestra su rama, sus terminales abiertas y los agentes que trabajan en él.
+- Se añaden con +, arrastrando carpetas desde Finder o con la carpeta actual; se reordenan arrastrando.
+- ⌘O busca y abre un proyecto; ⌥⌘1–9 abre uno directamente.
+- La paleta de comandos incluye el panel de cambios, que faltaba.
+
+## 0.2.0
+
+- Pantalla de configuración (⌘,): apariencia, terminal, agentes, git, GitHub y atajos. Los cambios se aplican al momento y se guardan en config.toml sin perder tus comentarios.
+- Inicio de sesión en GitHub con código de un solo uso, varias cuentas y cierre de sesión. El token queda en el llavero de macOS.
+- Panel de cambios (⇧⌘G): preparar, descartar, commit, subir, traer y sincronizar el repositorio del panel activo.
+- Visor de diferencias con operaciones por bloque.
+- Historial con grafo de ramas y commits sin subir; revertir, cherry-pick y rama desde un commit.
+- Ramas: cambiar, crear y publicar. Publicar repositorios y crear pull requests en GitHub, con el estado de sus comprobaciones.
+- Redacción del mensaje de commit con Claude Code.
+
+## 0.1.0
+
+- Terminal con espacios, pestañas y paneles divididos.
+- Bloques de comandos, búsqueda, paleta e historial.
+- Detección de agentes de IA y estadísticas de uso.

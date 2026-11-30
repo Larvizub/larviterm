@@ -1,0 +1,176 @@
+# Larviterm
+
+Terminal nativa para macOS escrita en Rust. Interfaz dibujada por GPU (Metal,
+con [GPUI](https://www.gpui.rs)), emulación VT de
+[alacritty_terminal](https://crates.io/crates/alacritty_terminal), espacios de
+trabajo divisibles y detección de agentes de IA con estadísticas de uso.
+
+De los agentes solo se guardan metadatos (tokens, modelo, proyecto, hora), nunca
+conversaciones, y no salen de tu Mac. La app solo usa la red a través de `git` y
+`gh` (al subir, traer o consultar GitHub) y de `claude` si pulsas «Redactar».
+
+## Instalar
+
+```sh
+brew install rustup && rustup default stable   # si aún no tienes Rust
+./scripts/bundle.sh                            # crea dist/Larviterm.app
+cp -R dist/Larviterm.app /Applications/
+```
+
+No hace falta Xcode completo, basta con las Command Line Tools: los shaders se
+compilan al arrancar. La firma es ad-hoc, válida en la máquina donde se compila;
+para distribuir la app hay que firmarla con un Developer ID y notarizarla.
+
+## Qué hace
+
+**Espacios → pestañas → paneles.** La barra lateral lista los espacios; cada uno
+tiene pestañas, y cada pestaña se divide en paneles. Los divisores se arrastran
+(doble clic los iguala) y hay disposiciones listas: columnas, filas, cuadrícula
+2×2 y principal con pila. La sesión se restaura al abrir.
+
+**Proyectos.** Accesos directos a tus carpetas en la barra lateral, con su rama,
+sus terminales abiertas y sus agentes. Un clic abre una terminal ahí; la ficha
+con el número lleva a la que ya esté abierta. Con clic derecho se divide, se abre
+como espacio o con un agente. Se añaden con +, arrastrando desde Finder o con la
+carpeta actual, y se reordenan arrastrando. Quitar un acceso no toca la carpeta.
+
+**Bloques de comandos.** Cada comando y su salida forman un bloque con su
+resultado y duración; los fallidos se marcan en rojo. Al pasar el ratón se puede
+copiar el comando, copiar la salida o repetirlo. Necesita zsh (la integración se
+carga sola, sin tocar tu `.zshrc`) o fish 4+.
+
+**Agentes de IA.** Reconoce por su proceso Claude Code, Codex, OpenCode, Gemini
+CLI, Cursor Agent, Copilot CLI, Aider, Amp, Crush, Droid, Qwen Code y Kiro.
+Muestra si trabajan, esperan o te necesitan, su CPU y memoria, y avisa (panel,
+barra lateral y Dock) cuando terminan fuera de tu vista.
+
+**Estadísticas (⌘U).** Costo estimado, tokens, sesiones y aciertos de caché, por
+hora o día, agente, modelo y proyecto; mapa de actividad, herramientas más
+usadas, sesiones recientes y tiempo de trabajo dentro de Larviterm.
+
+| Agente | Detección | Tokens y costo | Estado |
+|---|---|---|---|
+| Claude Code | sí | `~/.claude/projects` | el que publica Claude |
+| OpenCode | sí | `opencode.db` (costo que él registra) | por actividad |
+| Codex | sí | `~/.codex/sessions` (costo solo si añades precios) | por actividad |
+| Los demás | sí | — | por actividad |
+
+**Sesiones (⇧⌘H).** El historial de tus conversaciones con Claude Code, Codex y
+OpenCode, con búsqueda en todo el texto (sin distinguir acentos ni mayúsculas) y
+filtros por agente y carpeta. ↑↓ y ↩ eligen y reanudan (⇧↩ divide); un clic
+muestra cómo empezó, lo último que pediste y su consumo; el doble clic reanuda.
+Con clic derecho se abre abajo, en un espacio nuevo o, en Claude Code, bifurcada.
+Si ya está abierta en un panel, lleva a él en lugar de duplicarla.
+
+| Agente | Reanuda con |
+|---|---|
+| Claude Code | `claude --resume <id>` (en la carpeta donde empezó) |
+| Codex | `codex resume <id>` |
+| OpenCode | `opencode --session <id>` |
+
+El índice guarda texto de tus conversaciones: se crea al abrir el panel por
+primera vez, solo tu usuario puede leerlo y no sale de la Mac. Se desactiva, y se
+borra, en Configuración → Agentes. No incluye razonamiento, herramientas ni
+subagentes, y cada mensaje se indexa hasta 8 KB.
+
+**Cambios (⇧⌘G).** Control de versiones del repositorio del panel activo:
+
+- El botón principal cambia según el estado: preparar, commit, publicar, subir,
+  traer o sincronizar. ⌘↩ en el mensaje hace commit.
+- Diferencias con preparar, quitar o descartar por archivo y por bloque.
+- Historial con grafo, commits sin subir y acciones: revertir, cherry-pick, rama.
+- Ramas, conflictos, enmendar y forzar subida (siempre `--force-with-lease`).
+- Pull requests: crearlos y ver el estado de sus comprobaciones.
+- «Redactar» propone el mensaje con Claude Code a partir del diff.
+
+Lo destructivo pide confirmación; los archivos sin seguimiento van a la papelera.
+Usa tu `git`, así que respeta tu configuración, tus hooks y tus claves SSH.
+
+**GitHub.** En Configuración → GitHub se inicia sesión con un código de un solo
+uso, sin escribir contraseñas en la app. Lo gestiona la herramienta oficial `gh`
+(`brew install gh`), que guarda el token en el llavero de macOS.
+
+## Atajos
+
+| | |
+|---|---|
+| ⌘P | paleta de comandos |
+| ⌘R | historial de comandos |
+| ⌘D / ⇧⌘D | dividir a la derecha / abajo |
+| ⌥⌘ + flechas | moverse entre paneles |
+| ⌃⌘ + flechas | redimensionar panel |
+| ⇧⌘↩ | ampliar o restaurar panel |
+| ⌘W | cerrar panel |
+| ⌘T / ⌘N | pestaña / espacio nuevo |
+| ⌘1 … ⌘9 | ir a un espacio |
+| ⌘O | buscar y abrir un proyecto |
+| ⌥⌘1 … ⌥⌘9 | abrir un proyecto |
+| ⌃⇥ | pestaña siguiente |
+| ⌘J | ir al agente que te espera |
+| ⌘U | estadísticas |
+| ⇧⌘H | historial de sesiones |
+| ⇧⌘G | panel de cambios |
+| ⌘F | buscar (regex) |
+| ⌘↑ / ⌘↓ | bloque anterior / siguiente |
+| ⌘B | barra lateral |
+| ⇧⌘T | cambiar tema |
+| ⌘, | configuración |
+
+⌘ + clic abre enlaces. ⇧ + arrastrar selecciona aunque el programa capture el ratón.
+
+## Configuración
+
+⌘, abre la pantalla de configuración. Todo se guarda en
+`~/.config/larviterm/config.toml`, que también puedes editar a mano (los cambios
+hechos desde la app conservan tus comentarios; ⇧⌘, lo recarga).
+
+Los datos viven en `~/Library/Application Support/Larviterm`: `usage.db` (índice
+de uso) y `sessions.db` (índice del historial), que se pueden borrar y se
+reconstruyen; `session.json`, `projects.json` y la integración de shell.
+
+## Cómo se calculan las cifras
+
+- El **costo es una estimación a precio de API**. Con un plan de suscripción no es
+  lo que pagas; sirve para comparar proyectos y días.
+- La tabla de Anthropic es la oficial a 2026-11-30, con caché de 5 min y 1 h, modo
+  rápido, región y búsquedas web. Un modelo sin precio conocido se muestra «sin
+  precio» en lugar de inventarlo; se añade en `[pricing]`.
+- Claude Code escribe cada respuesta en varias líneas y la copia al reanudar: se
+  cuenta una sola vez por identificador de mensaje.
+- El proyecto de una sesión es la carpeta donde empezó.
+- Sin identificador de sesión (todo menos Claude), el consumo en vivo de un panel
+  se aproxima por carpeta: dos paneles con el mismo agente en la misma carpeta
+  muestran la misma cifra.
+
+## Desarrollo
+
+```sh
+cargo test                                          # pruebas
+cargo test real_logs -- --ignored --nocapture       # contra tus registros reales
+cargo test real_sessions -- --ignored --nocapture   # ídem, historial (solo recuentos)
+cargo run                                           # en modo desarrollo
+LARVITERM_SCRIPT=guion.txt cargo run --features automation   # guiones y capturas
+```
+
+```
+src/layout.rs      árbol de paneles (lógica pura)
+src/projects.rs    accesos directos a carpetas
+src/terminal/      PTY, emulador, bloques, teclado, ratón y dibujo
+src/agents/        detección por proceso (libproc, sysctl)
+src/usage/         índice SQLite, lectores, precios e informes
+src/sessions/      índice del historial (FTS5) y lectores por agente
+src/git/           estado, diff, historial, operaciones y GitHub
+src/ui/            ventana, paleta, estadísticas, cambios, sesiones y configuración
+shell/zsh/         integración OSC 133
+```
+
+## Límites conocidos
+
+- Probada en macOS 27 con Apple Silicon.
+- El lector de Codex sigue su formato documentado, pero no se ha contrastado con
+  registros reales con consumo.
+- Crear pull requests y publicar repositorios usa `gh`; no se ha probado contra un
+  repositorio real para no crear nada en tu cuenta.
+- El diff no resalta la sintaxis y los conflictos se resuelven en tu editor.
+- bash funciona como terminal normal, sin bloques.
+- Sin imágenes en línea (sixel, kitty graphics) ni ligaduras por defecto.

@@ -1,0 +1,1145 @@
+//! Dibujo de la ventana principal: barra lateral, pestañas y paneles.
+
+use gpui::{
+    AnyElement, Context, CursorStyle, Div, FontWeight, MouseButton, MouseMoveEvent, MouseUpEvent,
+    Render, Window, canvas, div, prelude::*, px, relative,
+};
+
+use super::components::{
+    Ellipsis, agent_badge, dot, format_bytes, format_cost, format_span, format_tokens, icon,
+    icon_button, short_path, state_color, state_label, tip,
+};
+use super::dashboard::sparkline;
+use super::label::label;
+use super::workspace::{GAP, Overlay, RenameTarget, Root, Side};
+use crate::agents::AgentState;
+use crate::assets::Icon;
+use crate::config::Settings;
+use crate::layout::{Axis, Divider, PaneId, Rect};
+use crate::platform;
+use crate::terminal::view::TerminalView;
+use crate::theme::{ActiveTheme, Theme, alpha, hex};
+
+const SIDEBAR_WIDTH: f32 = 248.0;
+const TOPBAR_HEIGHT: f32 = 42.0;
+const PANE_HEADER: f32 = 30.0;
+/// Espacio para los botones de ventana de macOS.
+const TRAFFIC_LIGHTS: f32 = 82.0;
+
+/// Cómo se nombra un panel fuera de él.
+struct PaneLabel {
+    title: String,
+    detail: String,
+}
+
+fn pane_label(v: &TerminalView) -> PaneLabel {
+    let cwd = v
+        .cwd()
+        .map(|p| short_path(&p.to_string_lossy()))
+        .unwrap_or_else(|| "terminal".into());
+    if let Some(a) = &v.process.agent {
+        // Los agentes anuncian su tarea en el título, precedida de un adorno.
+        let task = v
+            .title_since(a.started_ms)
+            .map(|t| t.trim_start_matches(|c: char| !c.is_alphanumeric()).trim())
+            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(a.kind.label()))
+            .unwrap_or_default()
+            .to_string();
+        return PaneLabel {
+            title: if task.is_empty() {
+                a.kind.label().into()
+            } else {
+                task
+            },
+            detail: cwd,
+        };
+    }
+    match v.running_command() {
+        Some(cmd) => PaneLabel {
+            title: cmd.lines().next().unwrap_or_default().to_string(),
+            detail: cwd,
+        },
+        None => PaneLabel {
+            title: cwd,
+            detail: String::new(),
+        },
+    }
+}
+
+impl Root {
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let spaces: Vec<AnyElement> = (0..self.workspaces.len())
+            .map(|i| self.render_workspace_row(i, &theme, cx))
+            .collect();
+        let agents = self.live_agents(cx);
+        let agent_rows: Vec<AnyElement> = agents
+            .iter()
+            .filter_map(|id| self.render_agent_row(*id, &theme, cx))
+            .collect();
+
+        div()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(TOPBAR_HEIGHT))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pr(px(10.))
+                    .child(div().flex_1().h_full().titlebar_area())
+                    .child(
+                        icon_button("hide-sidebar", Icon::Sidebar, "Ocultar barra lateral ⌘B", &theme)
+                            .on_click(cx.listener(|r, _, _, cx| {
+                                r.sidebar = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                section("Espacios", &theme).child(
+                    icon_button("new-space", Icon::Plus, "Nuevo espacio ⌘N", &theme)
+                        .on_click(cx.listener(|r, _, w, cx| r.new_workspace(w, cx))),
+                ),
+            )
+            .child(
+                div()
+                    .id("spaces")
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .px(px(8.))
+                    .flex_none()
+                    .max_h(relative(0.3))
+                    .overflow_y_scroll()
+                    .children(spaces),
+            )
+            .child(div().h(px(8.)).flex_none())
+            .child(
+                section("Proyectos", &theme).child(
+                    icon_button("add-project", Icon::Plus, "Añadir carpeta", &theme)
+                        .on_click(cx.listener(|r, _, _, cx| r.choose_project_folder(cx))),
+                ),
+            )
+            .child(self.render_projects(&theme, cx))
+            .child(div().h(px(8.)).flex_none())
+            .child(
+                section("Agentes", &theme).when(!agents.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .px(px(6.))
+                            .rounded_full()
+                            .bg(theme.wash(0.1))
+                            .text_size(px(10.))
+                            .text_color(hex(theme.muted))
+                            .child(agents.len().to_string()),
+                    )
+                }),
+            )
+            .child(
+                div()
+                    .id("agents")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .px(px(8.))
+                    .overflow_y_scroll()
+                    .children(agent_rows)
+                    .when(agents.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .px(px(8.))
+                                .py(px(4.))
+                                .text_size(px(12.))
+                                .text_color(hex(theme.faint))
+                                .child("Abre Claude, Codex u otro agente en un panel y aparecerá aquí."),
+                        )
+                    }),
+            )
+            .child(self.render_today(&theme, cx))
+    }
+
+    fn render_workspace_row(
+        &self,
+        index: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ws = &self.workspaces[index];
+        let active = index == self.active && self.overlay.is_none();
+        let panes = ws.panes();
+        let attention = panes
+            .iter()
+            .any(|p| self.pane(*p).is_some_and(|v| v.read(cx).attention));
+        let mut kinds = Vec::new();
+        for p in &panes {
+            if let Some(a) = self.pane(*p).and_then(|v| v.read(cx).process.agent.clone())
+                && !kinds.contains(&a.kind)
+            {
+                kinds.push(a.kind);
+            }
+        }
+        let renaming = self
+            .rename
+            .as_ref()
+            .filter(|r| r.target == RenameTarget::Workspace(ws.id));
+        let place = self
+            .pane(ws.tab().active)
+            .map(|v| pane_label(v.read(cx)))
+            .map(|l| {
+                if l.detail.is_empty() {
+                    l.title
+                } else {
+                    l.detail
+                }
+            })
+            .unwrap_or_default();
+        let count = panes.len();
+        let detail = if count == 1 {
+            place
+        } else {
+            format!("{place} · {count} paneles")
+        };
+        let group = format!("ws-{}", ws.id);
+
+        div()
+            .id(("workspace", ws.id))
+            .group(group.clone())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(42.))
+            .px(px(8.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(active, |d| d.bg(theme.wash(0.14)))
+            .hover(|s| s.bg(theme.wash(0.1)))
+            .when(active, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(-4.))
+                        .top(px(12.))
+                        .w(px(3.))
+                        .h(px(18.))
+                        .rounded_full()
+                        .bg(hex(theme.accent)),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(match renaming {
+                        Some(r) => div()
+                            .flex()
+                            .text_size(px(13.))
+                            .child(r.input.clone())
+                            .into_any_element(),
+                        None => div()
+                            .ellipsis()
+                            .text_size(px(13.))
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(hex(if active { theme.text } else { theme.muted }))
+                            .child(label(ws.name.clone()))
+                            .into_any_element(),
+                    })
+                    .child(
+                        div()
+                            .ellipsis()
+                            .text_size(px(11.))
+                            .text_color(hex(theme.faint))
+                            .child(label(detail)),
+                    ),
+            )
+            .when(attention, |d| {
+                d.child(icon(Icon::Bell, 12., hex(theme.warning)))
+            })
+            .children(
+                kinds
+                    .into_iter()
+                    .take(3)
+                    .map(|k| agent_badge(k, px(18.), theme)),
+            )
+            .child(
+                icon_button(("close-ws", ws.id), Icon::Close, "Cerrar espacio", theme)
+                    .size(px(20.))
+                    .invisible()
+                    .group_hover(group, |s| s.visible())
+                    .on_click(cx.listener(move |r, _, w, cx| {
+                        cx.stop_propagation();
+                        r.close_workspace(index, w, cx);
+                    })),
+            )
+            .on_click(cx.listener(move |r, e: &gpui::ClickEvent, w, cx| {
+                if e.click_count() == 2 {
+                    r.begin_rename(index, w, cx);
+                } else if r.rename.is_none() {
+                    r.select_workspace(index, w, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn render_agent_row(
+        &self,
+        id: PaneId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let view = self.pane(id)?.read(cx);
+        let a = view.process.agent.clone()?;
+        let usage = view.usage.clone();
+        let attention = view.attention;
+        let names = pane_label(view);
+        let cost = usage.as_ref().map(|u| {
+            if u.priced && u.cost > 0.0 {
+                format_cost(u.cost)
+            } else {
+                format_tokens(u.tokens)
+            }
+        });
+        let detail = agent_tooltip(&a, usage.as_ref());
+        Some(
+            div()
+                .id(("agent", id))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(9.))
+                .h(px(42.))
+                .px(px(8.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.wash(0.1)))
+                .tooltip(move |_, cx| tip(detail.clone().into(), cx))
+                .child(agent_badge(a.kind, px(24.), theme))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .ellipsis()
+                                .text_size(px(12.))
+                                .text_color(hex(theme.text))
+                                .child(label(if names.title == a.kind.label() {
+                                    format!("{} · {}", names.title, names.detail)
+                                } else {
+                                    names.title
+                                })),
+                        )
+                        .child(state_label(a.state, self.tick, theme)),
+                )
+                .when(attention && a.state != AgentState::NeedsInput, |d| {
+                    d.child(icon(Icon::Check, 12., hex(theme.good)))
+                })
+                .children(cost.map(|c| {
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(hex(theme.muted))
+                        .child(c)
+                }))
+                .on_click(cx.listener(move |r, _, w, cx| r.reveal(id, w, cx)))
+                .into_any_element(),
+        )
+    }
+
+    fn render_today(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let usage = self.usage.read(cx);
+        let report = usage.report.clone();
+        let progress = usage.progress;
+        let open = self.stats_open();
+        div()
+            .id("today")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(6.))
+            .m(px(8.))
+            .p(px(10.))
+            .rounded(px(10.))
+            .bg(theme.wash(0.08))
+            .border_1()
+            .border_color(if open {
+                alpha(theme.accent, 0.7)
+            } else {
+                theme.wash(0.12)
+            })
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.wash(0.08)))
+            .tooltip(|_, cx| tip("Estadísticas de agentes ⌘U".into(), cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(11.))
+                    .text_color(hex(theme.muted))
+                    .child("Agentes hoy")
+                    .child(icon(Icon::Chart, 13., hex(theme.muted))),
+            )
+            .child(match (&report, progress) {
+                (_, Some(p)) => div()
+                    .text_size(px(12.))
+                    .text_color(hex(theme.muted))
+                    .child(format!("Indexando registros… {:.0}%", p * 100.0)),
+                (Some(r), None) => div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hex(theme.text))
+                            .child(format_cost(r.today_cost)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(hex(theme.muted))
+                            .child(format!("{} tokens", format_tokens(r.today_tokens))),
+                    ),
+                (None, None) => div().text_size(px(12.)).text_color(hex(theme.muted)).child(
+                    if usage.enabled() {
+                        "Leyendo registros…"
+                    } else {
+                        "Desactivado"
+                    },
+                ),
+            })
+            .children(report.map(|r| sparkline(&r.today_hours, theme)))
+            .on_click(cx.listener(|r, _, w, cx| r.toggle_stats(w, cx)))
+    }
+
+    fn render_topbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let ws = self.workspace();
+        let inset = !self.sidebar && !window.is_fullscreen();
+        let many = ws.tabs.len() > 1;
+        let tabs: Vec<AnyElement> = ws
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| {
+                let selected = i == ws.active && self.overlay.is_none();
+                let view = self.pane(tab.active).map(|v| v.read(cx));
+                let name = view.map(pane_label).map(|l| l.title).unwrap_or_default();
+                let agent = tab
+                    .root
+                    .panes()
+                    .into_iter()
+                    .filter_map(|p| self.pane(p)?.read(cx).process.agent.clone())
+                    .max_by_key(|a| match a.state {
+                        AgentState::NeedsInput => 2,
+                        AgentState::Working => 1,
+                        AgentState::Idle => 0,
+                    });
+                let attention = tab
+                    .root
+                    .panes()
+                    .iter()
+                    .any(|p| self.pane(*p).is_some_and(|v| v.read(cx).attention));
+                let id = tab.id;
+                let group = format!("tab-{id}");
+                div()
+                    .id(("tab", id))
+                    .group(group.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .h(px(28.))
+                    .min_w(px(90.))
+                    .max_w(px(220.))
+                    .pl(px(10.))
+                    .pr(px(4.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(hex(if selected { theme.text } else { theme.muted }))
+                    .when(selected, |d| d.bg(theme.wash(0.14)))
+                    .hover(|s| s.bg(theme.wash(0.1)))
+                    .child(match &agent {
+                        Some(a) => dot(
+                            if attention {
+                                hex(theme.warning)
+                            } else {
+                                state_color(a.state, &theme)
+                            },
+                            7.,
+                        )
+                        .into_any_element(),
+                        None => icon(Icon::Terminal, 13., hex(theme.faint)).into_any_element(),
+                    })
+                    .child(div().flex_1().min_w_0().ellipsis().child(label(name)))
+                    .child(
+                        icon_button(("close-tab", id), Icon::Close, "Cerrar pestaña ⇧⌘W", &theme)
+                            .size(px(20.))
+                            .when(!many, |d| d.invisible())
+                            .when(many, |d| d.invisible().group_hover(group, |s| s.visible()))
+                            .on_click(cx.listener(move |r, _, w, cx| {
+                                cx.stop_propagation();
+                                r.close_tab(id, w, cx);
+                            })),
+                    )
+                    .on_click(cx.listener(move |r, _, w, cx| r.select_tab(i, w, cx)))
+                    .into_any_element()
+            })
+            .collect();
+
+        div()
+            .h(px(TOPBAR_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .pl(px(if inset { TRAFFIC_LIGHTS } else { GAP }))
+            .pr(px(GAP + 2.))
+            .when(!self.sidebar, |d| {
+                d.child(
+                    icon_button(
+                        "show-sidebar",
+                        Icon::Sidebar,
+                        "Mostrar barra lateral ⌘B",
+                        &theme,
+                    )
+                    .on_click(cx.listener(|r, _, _, cx| {
+                        r.sidebar = true;
+                        cx.notify();
+                    })),
+                )
+            })
+            .child(
+                div()
+                    .id("tabs")
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
+            .child(
+                icon_button("new-tab", Icon::Plus, "Nueva pestaña ⌘T", &theme)
+                    .on_click(cx.listener(|r, _, w, cx| r.new_tab(w, cx))),
+            )
+            .child(div().flex_1().h_full().titlebar_area())
+            .child(
+                div()
+                    .id("open-palette")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.wash(0.1))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(hex(theme.muted))
+                    .hover(|s| s.bg(theme.wash(0.1)))
+                    .child(icon(Icon::Search, 13., hex(theme.faint)))
+                    .child("Comandos")
+                    .child(div().text_color(hex(theme.faint)).child("⌘P"))
+                    .on_click(|_, w, cx| {
+                        w.dispatch_action(Box::new(crate::actions::TogglePalette), cx)
+                    }),
+            )
+            .child(
+                icon_button(
+                    "top-split-r",
+                    Icon::SplitRight,
+                    "Dividir a la derecha ⌘D",
+                    &theme,
+                )
+                .on_click(cx.listener(|r, _, w, cx| {
+                    r.split(r.active_pane(), Axis::Horizontal, w, cx);
+                })),
+            )
+            .child(
+                icon_button(
+                    "top-split-d",
+                    Icon::SplitDown,
+                    "Dividir hacia abajo ⇧⌘D",
+                    &theme,
+                )
+                .on_click(cx.listener(|r, _, w, cx| {
+                    r.split(r.active_pane(), Axis::Vertical, w, cx);
+                })),
+            )
+            .child(
+                icon_button(
+                    "top-stats",
+                    Icon::Chart,
+                    "Estadísticas de agentes ⌘U",
+                    &theme,
+                )
+                .when(self.stats_open(), |d| d.bg(theme.wash(0.12)))
+                .on_click(cx.listener(|r, _, w, cx| r.toggle_stats(w, cx))),
+            )
+            .child(
+                icon_button(
+                    "top-sessions",
+                    Icon::History,
+                    "Historial de sesiones ⇧⌘H",
+                    &theme,
+                )
+                .when(self.side == Some(Side::Sessions), |d| {
+                    d.bg(theme.wash(0.12))
+                })
+                .on_click(cx.listener(|r, _, w, cx| r.toggle_side(Side::Sessions, w, cx))),
+            )
+            .child(
+                icon_button("top-changes", Icon::Branch, "Cambios ⇧⌘G", &theme)
+                    .when(self.side == Some(Side::Changes), |d| d.bg(theme.wash(0.12)))
+                    .on_click(cx.listener(|r, _, w, cx| r.toggle_side(Side::Changes, w, cx))),
+            )
+            .child(
+                icon_button("top-settings", Icon::Settings, "Configuración ⌘,", &theme)
+                    .when(self.settings_open(), |d| d.bg(theme.wash(0.12)))
+                    .on_click(cx.listener(|r, _, w, cx| r.open_settings(None, w, cx))),
+            )
+    }
+
+    /// Panel derecho, con su borde para redimensionarlo.
+    fn render_side(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let dragging = self.resizing_side;
+        div()
+            .relative()
+            .flex_none()
+            .w(px(self.side_width))
+            .h_full()
+            .pl(px(GAP))
+            .child(match side {
+                Side::Changes => self.changes.clone().into_any_element(),
+                Side::Sessions => self.sessions.clone().into_any_element(),
+            })
+            .child(
+                div()
+                    .id("side-edge")
+                    .group("side-edge")
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(GAP))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .child(
+                        div()
+                            .w(px(2.))
+                            .h(px(36.))
+                            .rounded_full()
+                            .bg(hex(if dragging {
+                                theme.accent
+                            } else {
+                                theme.border_strong
+                            }))
+                            .when(!dragging, |d| {
+                                d.invisible().group_hover("side-edge", |s| s.visible())
+                            }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|r, _, _, cx| {
+                            cx.stop_propagation();
+                            r.resizing_side = true;
+                            cx.notify();
+                        }),
+                    ),
+            )
+    }
+
+    fn render_panes(&self, cx: &mut Context<Self>) -> Div {
+        let tab = self.workspace().tab();
+        let area = self.area_rect();
+        let base = div().relative().size_full();
+        if area.w <= 1.0 || area.h <= 1.0 {
+            return base;
+        }
+        if tab.zoomed {
+            return base.children(self.render_pane(tab.active, area, true, true, cx));
+        }
+        let layout = tab.root.layout(area, GAP);
+        let many = layout.panes.len() > 1;
+        let panes: Vec<AnyElement> = layout
+            .panes
+            .iter()
+            .filter_map(|(id, rect)| self.render_pane(*id, *rect, many, false, cx))
+            .collect();
+        let dividers: Vec<AnyElement> = layout
+            .dividers
+            .into_iter()
+            .enumerate()
+            .map(|(i, d)| self.render_divider(i, d, cx))
+            .collect();
+        base.children(panes).children(dividers)
+    }
+
+    fn render_divider(&self, i: usize, divider: Divider, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let r = divider.rect;
+        let horizontal = divider.axis == Axis::Horizontal;
+        let dragging = self
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.divider.path == divider.path && d.divider.index == divider.index);
+        let path = (divider.path.clone(), divider.index);
+        div()
+            .id(("divider", i))
+            .group(format!("div-{i}"))
+            .absolute()
+            .left(px(r.x))
+            .top(px(r.y))
+            .w(px(r.w))
+            .h(px(r.h))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(if horizontal {
+                CursorStyle::ResizeLeftRight
+            } else {
+                CursorStyle::ResizeUpDown
+            })
+            .child(
+                div()
+                    .rounded_full()
+                    .bg(hex(if dragging {
+                        theme.accent
+                    } else {
+                        theme.border_strong
+                    }))
+                    .when(horizontal, |d| d.w(px(2.)).h(px(36.)))
+                    .when(!horizontal, |d| d.h(px(2.)).w(px(36.)))
+                    .when(!dragging, |d| {
+                        d.invisible()
+                            .group_hover(format!("div-{i}"), |s| s.visible())
+                    }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |root, e: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    // Doble clic: reparte el espacio por igual.
+                    if e.click_count == 2 {
+                        root.equalize_split(&path.0, cx);
+                    } else {
+                        root.begin_drag(divider.clone(), e.position);
+                        cx.notify();
+                    }
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn render_pane(
+        &self,
+        id: PaneId,
+        rect: Rect,
+        many: bool,
+        zoomed: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let entity = self.pane(id)?.clone();
+        let theme = cx.theme().clone();
+        let active = id == self.active_pane();
+        let attention = entity.read(cx).attention;
+        let border = if attention && !active {
+            alpha(theme.warning, 0.8)
+        } else if active && many {
+            alpha(theme.accent, 0.55)
+        } else {
+            hex(theme.border)
+        };
+        Some(
+            div()
+                .absolute()
+                .left(px(rect.x))
+                .top(px(rect.y))
+                .w(px(rect.w))
+                .h(px(rect.h))
+                .flex()
+                .flex_col()
+                .rounded(px(10.))
+                .bg(hex(theme.surface))
+                .border_1()
+                .border_color(border)
+                .overflow_hidden()
+                .child(self.render_pane_header(id, rect.w, active, many, zoomed, cx)?)
+                .child(div().flex_1().min_h_0().child(entity))
+                // Los paneles sin foco se atenúan ligeramente.
+                .when(many && !active, |d| {
+                    d.child(div().absolute().inset_0().bg(alpha(
+                        theme.backdrop,
+                        if theme.is_dark { 0.22 } else { 0.12 },
+                    )))
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn render_pane_header(
+        &self,
+        id: PaneId,
+        width: f32,
+        active: bool,
+        many: bool,
+        zoomed: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let view = self.pane(id)?.read(cx);
+        let names = pane_label(view);
+        let agent = view.process.agent.clone();
+        let usage = view.usage.clone();
+        let group = format!("pane-{id}");
+        let roomy = width > 420.0;
+
+        let status = agent.as_ref().map(|a| {
+            let detail = agent_tooltip(a, usage.as_ref());
+            div()
+                .id(("agent-status", id))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(10.))
+                .tooltip(move |_, cx| tip(detail.clone().into(), cx))
+                .child(state_label(a.state, self.tick, &theme))
+                .when(roomy, |d| {
+                    d.children(usage.as_ref().map(|u| {
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .text_size(px(11.))
+                            .text_color(hex(theme.muted))
+                            .child(format!("{} ctx", format_tokens(u.context)))
+                            .child(if u.priced && u.cost > 0.0 {
+                                format_cost(u.cost)
+                            } else {
+                                format!("{} tokens", format_tokens(u.tokens))
+                            })
+                    }))
+                })
+        });
+
+        Some(
+            div()
+                .id(("pane-header", id))
+                .group(group.clone())
+                .relative()
+                .h(px(PANE_HEADER))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pl(px(10.))
+                .pr(px(4.))
+                .border_b_1()
+                .border_color(hex(theme.border))
+                .text_size(px(12.))
+                .text_color(hex(if active { theme.text } else { theme.muted }))
+                .child(match &agent {
+                    Some(a) => agent_badge(a.kind, px(18.), &theme).into_any_element(),
+                    None => icon(Icon::Terminal, 13., hex(theme.faint)).into_any_element(),
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().ellipsis().child(label(names.title)))
+                        .when(roomy && !names.detail.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(160.))
+                                    .ellipsis()
+                                    .text_size(px(11.))
+                                    .text_color(hex(theme.faint))
+                                    .child(label(names.detail)),
+                            )
+                        }),
+                )
+                .children(status.map(|s| s.pr(px(8.))))
+                .child(
+                    // Los botones aparecen encima del estado al pasar el ratón.
+                    div()
+                        .absolute()
+                        .right(px(4.))
+                        .flex()
+                        .flex_none()
+                        .pl(px(6.))
+                        .bg(hex(theme.surface))
+                        .when(!zoomed, |d| {
+                            d.invisible().group_hover(group, |s| s.visible())
+                        })
+                        .child(
+                            icon_button(
+                                ("split-r", id),
+                                Icon::SplitRight,
+                                "Dividir a la derecha",
+                                &theme,
+                            )
+                            .on_click(cx.listener(
+                                move |r, _, w, cx| {
+                                    r.split(id, Axis::Horizontal, w, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            icon_button(
+                                ("split-d", id),
+                                Icon::SplitDown,
+                                "Dividir hacia abajo",
+                                &theme,
+                            )
+                            .on_click(cx.listener(
+                                move |r, _, w, cx| {
+                                    r.split(id, Axis::Vertical, w, cx);
+                                },
+                            )),
+                        )
+                        .when(many, |d| {
+                            d.child(
+                                icon_button(
+                                    ("zoom", id),
+                                    if zoomed {
+                                        Icon::Minimize
+                                    } else {
+                                        Icon::Maximize
+                                    },
+                                    if zoomed {
+                                        "Restaurar ⇧⌘↩"
+                                    } else {
+                                        "Ampliar ⇧⌘↩"
+                                    },
+                                    &theme,
+                                )
+                                .on_click(cx.listener(
+                                    move |r, _, w, cx| {
+                                        r.toggle_zoom(id, w, cx);
+                                    },
+                                )),
+                            )
+                        })
+                        .child(
+                            icon_button(("close-pane", id), Icon::Close, "Cerrar panel ⌘W", &theme)
+                                .on_click(cx.listener(move |r, _, w, cx| r.close_pane(id, w, cx))),
+                        ),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |r, e: &gpui::MouseDownEvent, w, cx| {
+                        if e.click_count == 2 {
+                            r.toggle_zoom(id, w, cx);
+                        } else {
+                            r.reveal(id, w, cx);
+                        }
+                    }),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // El último panel se cerró y la app está saliendo.
+        if self.workspaces.is_empty() {
+            return div();
+        }
+        let theme = cx.theme().clone();
+        let opacity = Settings::get(cx).config.window.opacity;
+        let entity = cx.entity();
+
+        let content: AnyElement = match &self.overlay {
+            Some((Overlay::Stats(v), _)) => v.clone().into_any_element(),
+            Some((Overlay::Settings(v), _)) => v.clone().into_any_element(),
+            Some((Overlay::Diff(v), _)) => v.clone().into_any_element(),
+            None => self.render_panes(cx).into_any_element(),
+        };
+        let root = div()
+            .key_context("Larviterm")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .bg(alpha(theme.backdrop, opacity))
+            .font_family(".SystemUIFont")
+            .text_color(hex(theme.text))
+            .line_height(relative(1.35));
+        self.with_actions(root, cx)
+            .on_mouse_move(cx.listener(|r, e: &MouseMoveEvent, w, cx| r.on_drag(e, w, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|r, _: &MouseUpEvent, _, cx| r.end_drag(cx)),
+            )
+            .when(self.sidebar, |d| d.child(self.render_sidebar(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_topbar(window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .pb(px(GAP + 2.))
+                            .pr(px(GAP + 2.))
+                            .pl(px(if self.sidebar { 0. } else { GAP + 2. }))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .child(
+                                        canvas(
+                                            move |bounds, window, cx| {
+                                                let changed = entity.update(cx, |r, _| {
+                                                    let changed = r.area != bounds;
+                                                    r.set_area(bounds);
+                                                    changed
+                                                });
+                                                // El reparto usa el área del cuadro anterior.
+                                                if changed {
+                                                    let entity = entity.clone();
+                                                    window.on_next_frame(move |_, cx| {
+                                                        entity.update(cx, |_, cx| cx.notify())
+                                                    });
+                                                }
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .size_full(),
+                                    )
+                                    .child(content),
+                            )
+                            .children(self.side.map(|side| self.render_side(side, cx))),
+                    ),
+            )
+            .children(self.render_project_menu(cx))
+            .children(self.palette.as_ref().map(|(p, _)| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(px(90.))
+                    .bg(alpha(theme.backdrop, 0.45))
+                    .occlude()
+                    .child(p.clone())
+            }))
+            .children(self.toast.clone().map(|t| {
+                div()
+                    .absolute()
+                    .bottom(px(22.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(px(14.))
+                            .py(px(8.))
+                            .rounded(px(9.))
+                            .bg(hex(theme.raised))
+                            .border_1()
+                            .border_color(hex(theme.border_strong))
+                            .shadow_lg()
+                            .text_size(px(12.))
+                            .child(t),
+                    )
+            }))
+    }
+}
+
+fn section(title: &'static str, theme: &Theme) -> Div {
+    div()
+        .h(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_between()
+        .pl(px(16.))
+        .pr(px(10.))
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(hex(theme.faint))
+        .child(title)
+}
+
+fn agent_tooltip(
+    a: &crate::agents::LiveAgent,
+    usage: Option<&crate::usage::SessionUsage>,
+) -> String {
+    let age = chrono::Utc::now().timestamp_millis() - a.started_ms;
+    let mut parts = vec![
+        a.kind.label().to_string(),
+        format!("abierto hace {}", format_span(age)),
+        format!("CPU {:.0}%", a.cpu_percent),
+        format_bytes(a.memory),
+    ];
+    if let Some(u) = usage {
+        parts.push(u.model.clone());
+        parts.push(format!(
+            "{} tokens en {} respuestas",
+            format_tokens(u.tokens),
+            u.responses
+        ));
+        if a.session_id.is_none() {
+            parts.push("consumo aproximado por carpeta".into());
+        }
+    }
+    parts.join(" · ")
+}
+
+/// Zona de la barra superior que se comporta como una barra de título: arrastra
+/// la ventana, y con doble clic hace lo que el usuario tenga configurado en macOS.
+trait TitlebarArea: Sized {
+    fn titlebar_area(self) -> Self;
+}
+
+impl TitlebarArea for Div {
+    fn titlebar_area(self) -> Self {
+        self.on_mouse_down(MouseButton::Left, |e, window, cx| {
+            if e.click_count == 2 {
+                window.titlebar_double_click();
+            } else {
+                platform::drag_window(window, cx);
+            }
+        })
+    }
+}

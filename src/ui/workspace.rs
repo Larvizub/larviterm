@@ -1,0 +1,2268 @@
+//! Ventana principal: espacios → pestañas → paneles divididos.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Bounds, Context, Entity, FocusHandle, Focusable, MouseMoveEvent, Pixels, PromptLevel,
+    SharedString, Subscription, Task, Window, prelude::*, px,
+};
+
+use super::changes::{ChangesEvent, ChangesPanel};
+use super::dashboard::{Dashboard, DashboardEvent, UsageEvent, UsageModel};
+use super::diff_view::{DiffEvent, DiffView};
+use super::github_model::{GithubEvent, GithubModel};
+use super::input::{InputEvent, TextInput};
+use super::palette::{Command, Entry, Palette, PaletteEvent};
+use super::projects::{OpenIn, ProjectMenu};
+use super::repo_model::{RepoEvent, RepoModel};
+use super::sessions::{SessionsEvent, SessionsPanel};
+use super::settings::{Section, SettingsEvent, SettingsView};
+use crate::actions::*;
+use crate::agents::{AgentKind, AgentState, Monitor, PaneProcess, process};
+use crate::assets::Icon;
+use crate::config::{self, Config, Settings};
+use crate::git::ops;
+use crate::layout::{Axis, Direction, Divider, Node, PaneId, Preset, Rect};
+use crate::platform;
+use crate::projects::{self, Projects};
+use crate::session::{Session, TabState, WorkspaceState};
+use crate::sessions;
+use crate::terminal::view::{PaneEvent, TerminalView};
+use crate::theme::{ActiveTheme, THEMES, Theme};
+use crate::usage::{LiveQuery, Request, RunSample, SessionKey};
+
+/// Separación entre paneles; también es el grosor del divisor arrastrable.
+pub const GAP: f32 = 6.0;
+const TICK: Duration = Duration::from_millis(150);
+const TICKS_PER_SCAN: usize = 7;
+const PROJECT_CHECK: Duration = Duration::from_secs(4);
+const PR_CHECK: Duration = Duration::from_secs(60);
+const AUTO_FETCH: Duration = Duration::from_secs(300);
+const MIN_SIDE_WIDTH: f32 = 300.0;
+
+pub struct Tab {
+    pub id: u64,
+    pub root: Node,
+    pub active: PaneId,
+    pub zoomed: bool,
+}
+
+pub struct Workspace {
+    pub id: u64,
+    pub name: String,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+}
+
+impl Workspace {
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    pub fn panes(&self) -> Vec<PaneId> {
+        self.tabs.iter().flat_map(|t| t.root.panes()).collect()
+    }
+}
+
+struct PaneEntry {
+    view: Entity<TerminalView>,
+    _subscription: Subscription,
+}
+
+pub struct Drag {
+    pub divider: Divider,
+    last: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RenameTarget {
+    Workspace(u64),
+    Project(PathBuf),
+}
+
+pub struct Rename {
+    pub target: RenameTarget,
+    pub input: Entity<TextInput>,
+    _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Changes,
+    Sessions,
+}
+
+/// Vista que ocupa el área central en lugar de los paneles.
+#[derive(Clone)]
+pub enum Overlay {
+    Stats(Entity<Dashboard>),
+    Settings(Entity<SettingsView>),
+    Diff(Entity<DiffView>),
+}
+
+pub struct Root {
+    pub(super) focus: FocusHandle,
+    pub(super) workspaces: Vec<Workspace>,
+    pub(super) active: usize,
+    panes: HashMap<PaneId, PaneEntry>,
+    next_id: u64,
+    pub(super) sidebar: bool,
+    pub(super) overlay: Option<(Overlay, Subscription)>,
+    pub(super) github: Entity<GithubModel>,
+    pub(super) repo: Entity<RepoModel>,
+    pub(super) changes: Entity<ChangesPanel>,
+    pub(super) sessions: Entity<SessionsPanel>,
+    /// Panel abierto a la derecha.
+    pub(super) side: Option<Side>,
+    pub(super) side_width: f32,
+    pub(super) resizing_side: bool,
+    /// Commit desde el que se creará la próxima rama.
+    branch_from: Option<String>,
+    scans: usize,
+    last_fetch: Instant,
+    last_pr_check: Instant,
+    pub(super) projects: Projects,
+    /// Rama y existencia de cada proyecto, según el último vistazo al disco.
+    pub(super) project_info: HashMap<PathBuf, projects::Info>,
+    pub(super) project_menu: Option<ProjectMenu>,
+    /// Carpeta del panel activo y el repositorio que la contiene.
+    repository: Option<(PathBuf, PathBuf)>,
+    pub(super) usage: Entity<UsageModel>,
+    pub(super) palette: Option<(Entity<Palette>, Subscription)>,
+    pub(super) rename: Option<Rename>,
+    pub(super) area: Bounds<Pixels>,
+    pub(super) drag: Option<Drag>,
+    pub(super) toast: Option<SharedString>,
+    toast_generation: usize,
+    pub(super) tick: usize,
+    installed_agents: Vec<AgentKind>,
+    badge: usize,
+    dirty: bool,
+    quitting: bool,
+    window_bounds: [f32; 4],
+    _tasks: Vec<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for Root {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+pub fn session_path() -> PathBuf {
+    config::data_dir().join("session.json")
+}
+
+impl Root {
+    pub fn new(
+        session: Session,
+        usage: Entity<UsageModel>,
+        notice: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let github = cx.new(GithubModel::new);
+        let repo = cx.new(|_| RepoModel::new());
+        let changes = cx.new(|cx| ChangesPanel::new(repo.clone(), github.clone(), cx));
+        let sessions = cx.new(SessionsPanel::new);
+        let (projects, projects_notice) = Projects::load(config::data_dir().join("projects.json"));
+        let mut root = Self {
+            focus: cx.focus_handle(),
+            projects,
+            project_info: HashMap::new(),
+            project_menu: None,
+            repository: None,
+            github: github.clone(),
+            repo: repo.clone(),
+            changes: changes.clone(),
+            sessions: sessions.clone(),
+            side: match (session.changes_open, session.sessions_open) {
+                (true, _) => Some(Side::Changes),
+                (_, true) => Some(Side::Sessions),
+                _ => None,
+            },
+            side_width: session.changes_width.unwrap_or(380.0),
+            resizing_side: false,
+            branch_from: None,
+            scans: 0,
+            last_fetch: Instant::now(),
+            last_pr_check: Instant::now(),
+            workspaces: Vec::new(),
+            active: 0,
+            panes: HashMap::new(),
+            next_id: 0,
+            sidebar: session.sidebar.unwrap_or(true),
+            overlay: None,
+            usage: usage.clone(),
+            palette: None,
+            rename: None,
+            area: Bounds::default(),
+            drag: None,
+            toast: None,
+            toast_generation: 0,
+            tick: 0,
+            installed_agents: installed_agents(),
+            badge: 0,
+            dirty: false,
+            quitting: false,
+            window_bounds: session.window.unwrap_or_default(),
+            _tasks: Vec::new(),
+            _subscriptions: Vec::new(),
+        };
+        root.restore(session, window, cx);
+        if let Some(text) = notice.or(projects_notice) {
+            root.show_toast(text, cx);
+        }
+
+        root._subscriptions
+            .push(cx.subscribe(&github, |root, _, event, cx| match event {
+                GithubEvent::Notice(text) => root.show_toast(text.clone(), cx),
+                GithubEvent::AccountChanged => {
+                    root.repo.update(cx, |r, cx| r.refresh_pull_request(cx))
+                }
+            }));
+        root._subscriptions
+            .push(cx.subscribe(&repo, |root, _, event, cx| match event {
+                RepoEvent::Notice(text) => root.show_toast(text.clone(), cx),
+                RepoEvent::Switched => {
+                    root.last_pr_check = Instant::now();
+                    root.repo.update(cx, |r, cx| r.refresh_pull_request(cx));
+                }
+            }));
+        root._subscriptions.push(cx.subscribe_in(
+            &changes,
+            window,
+            |root, _, event, window, cx| root.on_changes_event(event, window, cx),
+        ));
+        root._subscriptions.push(cx.subscribe_in(
+            &sessions,
+            window,
+            |root, _, event, window, cx| root.on_sessions_event(event, window, cx),
+        ));
+        if root.side == Some(Side::Sessions) {
+            sessions.update(cx, |s, cx| s.set_active(true, cx));
+        }
+        root._subscriptions
+            .push(cx.observe(&usage, |_, _, cx| cx.notify()));
+        root._subscriptions
+            .push(cx.subscribe(&usage, |root, _, event, cx| {
+                let UsageEvent::Live(live) = event;
+                for (id, pane) in &root.panes {
+                    let usage = live.get(id).cloned();
+                    pane.view.update(cx, |v, cx| {
+                        if v.usage != usage {
+                            v.usage = usage;
+                            cx.notify();
+                        }
+                    });
+                }
+                cx.notify();
+            }));
+        root._subscriptions
+            .push(cx.observe_window_bounds(window, |root, window, _| {
+                root.remember_bounds(window);
+                root.dirty = true;
+            }));
+        root._subscriptions.push(cx.on_app_quit(|root, cx| {
+            root.save(cx);
+            async {}
+        }));
+        root.remember_bounds(window);
+        // Aparte del vistazo a los procesos: un disco de red lento no debe frenarlo.
+        root._tasks.push(cx.spawn(async move |this, cx| {
+            while this.update(cx, |r, cx| r.refresh_projects(cx)).is_ok() {
+                cx.background_executor().timer(PROJECT_CHECK).await;
+            }
+        }));
+
+        let monitor = Arc::new(Mutex::new(Monitor::default()));
+        root._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let mut count = 0usize;
+            let mut last_scan = now_ms();
+            loop {
+                cx.background_executor().timer(TICK).await;
+                count += 1;
+                if this.update(cx, |r, cx| r.animate(cx)).is_err() {
+                    break;
+                }
+                if !count.is_multiple_of(TICKS_PER_SCAN) {
+                    continue;
+                }
+                let Ok(targets) = this.update(cx, |r, cx| r.scan_targets(cx)) else {
+                    break;
+                };
+                let monitor = monitor.clone();
+                let found = cx
+                    .background_executor()
+                    .spawn(async move { scan(&monitor, targets) })
+                    .await;
+                let now = now_ms();
+                let elapsed = now - last_scan;
+                last_scan = now;
+                let applied = this.update_in(cx, |r, window, cx| {
+                    r.apply_scan(found, elapsed, window, cx);
+                    if std::mem::take(&mut r.dirty) {
+                        r.save(cx);
+                    }
+                });
+                if applied.is_err() {
+                    break;
+                }
+            }
+        }));
+        root
+    }
+
+    fn remember_bounds(&mut self, window: &Window) {
+        if window.is_fullscreen() {
+            return;
+        }
+        let b = window.bounds();
+        self.window_bounds = [
+            b.origin.x.into(),
+            b.origin.y.into(),
+            b.size.width.into(),
+            b.size.height.into(),
+        ];
+    }
+
+    pub(super) fn id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    // --- Sesión -----------------------------------------------------------------
+
+    fn restore(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
+        let restore = Settings::get(cx).config.window.restore_session;
+        if restore {
+            for w in session.workspaces {
+                let id = self.id();
+                let mut tabs = Vec::new();
+                for t in w.tabs {
+                    let mut ids = HashMap::new();
+                    let root = t.root.map_panes(&mut |old| {
+                        let new = self.create_pane(t.cwds.get(&old).cloned(), window, cx);
+                        ids.insert(old, new);
+                        new
+                    });
+                    let active = ids
+                        .get(&t.active)
+                        .copied()
+                        .unwrap_or_else(|| root.panes()[0]);
+                    tabs.push(Tab {
+                        id: self.id(),
+                        root,
+                        active,
+                        zoomed: false,
+                    });
+                }
+                self.workspaces.push(Workspace {
+                    id,
+                    name: w.name,
+                    tabs,
+                    active: w.active,
+                });
+            }
+            self.active = session.active;
+        }
+        if self.workspaces.is_empty() {
+            let cwd = dirs::home_dir();
+            self.add_workspace("Principal".into(), cwd, window, cx);
+        }
+        self.focus_active(window, cx);
+    }
+
+    fn snapshot(&self, cx: &App) -> Session {
+        Session {
+            workspaces: self
+                .workspaces
+                .iter()
+                .map(|w| WorkspaceState {
+                    name: w.name.clone(),
+                    active: w.active,
+                    tabs: w
+                        .tabs
+                        .iter()
+                        .map(|t| TabState {
+                            root: t.root.clone(),
+                            active: t.active,
+                            cwds: t
+                                .root
+                                .panes()
+                                .into_iter()
+                                .filter_map(|p| Some((p, self.pane(p)?.read(cx).cwd()?)))
+                                .collect(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            active: self.active,
+            sidebar: Some(self.sidebar),
+            theme: None,
+            font_size: None,
+            changes_open: self.side == Some(Side::Changes),
+            sessions_open: self.side == Some(Side::Sessions),
+            changes_width: Some(self.side_width),
+            window: Some(self.window_bounds),
+        }
+    }
+
+    fn save(&self, cx: &App) {
+        // Al cerrar el último panel no hay sesión que valga la pena guardar.
+        if !self.workspaces.is_empty() {
+            let _ = self.snapshot(cx).save(&session_path());
+        }
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.dirty = true;
+        cx.notify();
+    }
+
+    // --- Paneles -----------------------------------------------------------------
+
+    pub(super) fn pane(&self, id: PaneId) -> Option<&Entity<TerminalView>> {
+        self.panes.get(&id).map(|p| &p.view)
+    }
+
+    fn create_pane(
+        &mut self,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
+        let id = self.id();
+        let view = cx.new(|cx| TerminalView::new(id, cwd, window, cx));
+        let subscription =
+            cx.subscribe_in(
+                &view,
+                window,
+                move |root, _, event, window, cx| match event {
+                    PaneEvent::Focused => root.on_pane_focused(id, cx),
+                    PaneEvent::Exited => root.remove_pane(id, window, cx),
+                    PaneEvent::Changed => root.changed(cx),
+                    PaneEvent::Attention(message) => {
+                        if let Some(text) = message {
+                            root.show_toast(text.clone(), cx);
+                        }
+                        cx.notify();
+                    }
+                },
+            );
+        self.panes.insert(
+            id,
+            PaneEntry {
+                view,
+                _subscription: subscription,
+            },
+        );
+        id
+    }
+
+    pub(super) fn workspace(&self) -> &Workspace {
+        &self.workspaces[self.active]
+    }
+
+    fn tab_mut(&mut self) -> &mut Tab {
+        let w = &mut self.workspaces[self.active];
+        &mut w.tabs[w.active]
+    }
+
+    pub(super) fn active_pane(&self) -> PaneId {
+        self.workspace().tab().active
+    }
+
+    fn active_view(&self) -> Option<Entity<TerminalView>> {
+        if self.workspaces.is_empty() {
+            return None;
+        }
+        self.pane(self.active_pane()).cloned()
+    }
+
+    /// Ubicación de un panel: (espacio, pestaña).
+    pub(super) fn locate(&self, id: PaneId) -> Option<(usize, usize)> {
+        self.workspaces.iter().enumerate().find_map(|(w, ws)| {
+            let t = ws.tabs.iter().position(|t| t.root.panes().contains(&id))?;
+            Some((w, t))
+        })
+    }
+
+    pub(super) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() || self.rename.is_some() || self.overlay.is_some() {
+            return;
+        }
+        if let Some(view) = self.active_view() {
+            window.focus(&view.focus_handle(cx));
+        }
+        cx.notify();
+    }
+
+    fn on_pane_focused(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        if let Some((w, t)) = self.locate(id) {
+            self.workspaces[w].tabs[t].active = id;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reveal(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((w, t)) = self.locate(id) {
+            self.active = w;
+            let ws = &mut self.workspaces[w];
+            ws.active = t;
+            let tab = &mut ws.tabs[t];
+            if tab.active != id {
+                tab.zoomed = false;
+            }
+            tab.active = id;
+            self.overlay = None;
+            self.focus_active(window, cx);
+            self.changed(cx);
+        }
+    }
+
+    fn current_cwd(&self, cx: &App) -> Option<PathBuf> {
+        self.active_view()
+            .and_then(|v| v.read(cx).cwd())
+            .or_else(dirs::home_dir)
+    }
+
+    pub(super) fn split(
+        &mut self,
+        target: PaneId,
+        axis: Axis,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PaneId> {
+        let cwd = self.pane(target).and_then(|v| v.read(cx).cwd());
+        self.split_in(target, axis, cwd, window, cx)
+    }
+
+    pub(super) fn split_in(
+        &mut self,
+        target: PaneId,
+        axis: Axis,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PaneId> {
+        let (w, t) = self.locate(target)?;
+        let new = self.create_pane(cwd, window, cx);
+        let tab = &mut self.workspaces[w].tabs[t];
+        tab.root.split(target, axis, new);
+        tab.active = new;
+        tab.zoomed = false;
+        self.overlay = None;
+        self.focus_active(window, cx);
+        self.changed(cx);
+        Some(new)
+    }
+
+    /// Cierra un panel, pidiendo confirmación si hay un agente dentro.
+    pub(super) fn close_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = self
+            .pane(id)
+            .and_then(|v| v.read(cx).process.agent.as_ref().map(|a| a.kind));
+        self.confirm(
+            agent.map(|a| {
+                (
+                    format!("{} sigue abierto en este panel", a.label()),
+                    "Al cerrarlo se termina su proceso.".to_string(),
+                    "Cerrar panel",
+                )
+            }),
+            window,
+            cx,
+            move |root, window, cx| root.remove_pane(id, window, cx),
+        );
+    }
+
+    fn confirm(
+        &mut self,
+        question: Option<(String, String, &'static str)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some((message, detail, accept)) = question else {
+            action(self, window, cx);
+            return;
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some(&detail),
+            &[accept, "Cancelar"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(0) = answer.await {
+                let _ = this.update_in(cx, action);
+            }
+        })
+        .detach();
+    }
+
+    fn remove_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((w, t)) = self.locate(id) else {
+            return;
+        };
+        let tab = &mut self.workspaces[w].tabs[t];
+        let neighbor = [
+            Direction::Left,
+            Direction::Up,
+            Direction::Right,
+            Direction::Down,
+        ]
+        .into_iter()
+        .find_map(|d| tab.root.neighbor(id, d));
+        let root = std::mem::replace(&mut tab.root, Node::leaf(0));
+        match root.remove(id) {
+            Some(root) => {
+                let panes = root.panes();
+                tab.root = root;
+                if tab.active == id {
+                    tab.active = neighbor.filter(|n| panes.contains(n)).unwrap_or(panes[0]);
+                    tab.zoomed = false;
+                }
+                self.panes.remove(&id);
+            }
+            None => {
+                self.panes.remove(&id);
+                self.workspaces[w].tabs.remove(t);
+                self.after_tab_removed(w, cx);
+            }
+        }
+        if self.workspaces.is_empty() {
+            return;
+        }
+        self.focus_active(window, cx);
+        self.changed(cx);
+    }
+
+    fn after_tab_removed(&mut self, w: usize, cx: &mut Context<Self>) {
+        let ws = &mut self.workspaces[w];
+        if ws.tabs.is_empty() {
+            self.workspaces.remove(w);
+            if self.workspaces.is_empty() {
+                cx.quit();
+                return;
+            }
+            if self.active > w || self.active >= self.workspaces.len() {
+                self.active = self.active.saturating_sub(1);
+            }
+        } else {
+            ws.active = ws.active.min(ws.tabs.len() - 1);
+        }
+    }
+
+    // --- Espacios y pestañas ------------------------------------------------------
+
+    fn add_workspace(
+        &mut self,
+        name: String,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.create_pane(cwd, window, cx);
+        let (id, tab) = (self.id(), self.id());
+        self.workspaces.push(Workspace {
+            id,
+            name,
+            tabs: vec![Tab {
+                id: tab,
+                root: Node::leaf(pane),
+                active: pane,
+                zoomed: false,
+            }],
+            active: 0,
+        });
+        self.active = self.workspaces.len() - 1;
+    }
+
+    pub(super) fn new_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.current_cwd(cx);
+        let name = (1..)
+            .map(|n| format!("Espacio {n}"))
+            .find(|n| !self.workspaces.iter().any(|w| w.name == *n))
+            .unwrap();
+        self.new_workspace_in(name, cwd, window, cx);
+    }
+
+    pub(super) fn new_workspace_in(
+        &mut self,
+        name: String,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace(name, cwd, window, cx);
+        self.overlay = None;
+        self.focus_active(window, cx);
+        self.changed(cx);
+    }
+
+    /// Carpeta del panel activo, si la tiene.
+    pub(super) fn current_folder(&self, cx: &App) -> Option<PathBuf> {
+        self.active_view().and_then(|v| v.read(cx).cwd())
+    }
+
+    pub(super) fn installed_agents(&self) -> &[AgentKind] {
+        &self.installed_agents
+    }
+
+    /// Ejecuta una orden en un panel recién abierto.
+    pub(super) fn run_in(&mut self, id: PaneId, command: String, cx: &mut Context<Self>) {
+        if let Some(view) = self.pane(id).cloned() {
+            view.update(cx, |v, cx| v.run_when_ready(command, cx));
+        }
+    }
+
+    /// Mira en segundo plano la rama y la existencia de cada proyecto.
+    pub(super) fn refresh_projects(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = self
+            .projects
+            .list()
+            .iter()
+            .map(|p| p.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let found: HashMap<PathBuf, projects::Info> = cx
+                .background_executor()
+                .spawn(async move {
+                    paths
+                        .into_iter()
+                        .map(|p| {
+                            let info = projects::inspect(&p);
+                            (p, info)
+                        })
+                        .collect()
+                })
+                .await;
+            let _ = this.update(cx, |r, cx| {
+                if r.project_info != found {
+                    r.project_info = found;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn select_workspace(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index < self.workspaces.len() {
+            self.active = index;
+            self.overlay = None;
+            self.focus_active(window, cx);
+            self.changed(cx);
+        }
+    }
+
+    pub(super) fn close_workspace(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.workspaces.get(index) else {
+            return;
+        };
+        let (id, name) = (ws.id, ws.name.clone());
+        let agents = self.agents_in(&ws.panes(), cx);
+        self.confirm(
+            (agents > 0).then(|| {
+                (
+                    format!("«{name}» tiene {}", plural_agents(agents)),
+                    "Al cerrar el espacio se terminan sus procesos.".into(),
+                    "Cerrar espacio",
+                )
+            }),
+            window,
+            cx,
+            move |root, window, cx| {
+                let Some(i) = root.workspaces.iter().position(|w| w.id == id) else {
+                    return;
+                };
+                for p in root.workspaces[i].panes() {
+                    root.panes.remove(&p);
+                }
+                root.workspaces[i].tabs.clear();
+                root.after_tab_removed(i, cx);
+                if !root.workspaces.is_empty() {
+                    root.focus_active(window, cx);
+                    root.changed(cx);
+                }
+            },
+        );
+    }
+
+    fn agents_in(&self, panes: &[PaneId], cx: &App) -> usize {
+        panes
+            .iter()
+            .filter(|p| {
+                self.pane(**p)
+                    .is_some_and(|v| v.read(cx).process.agent.is_some())
+            })
+            .count()
+    }
+
+    pub(super) fn begin_rename(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.workspaces.get(index) else {
+            return;
+        };
+        let (target, name) = (RenameTarget::Workspace(ws.id), ws.name.clone());
+        self.rename_in_sidebar(target, name, "Nombre del espacio", window, cx);
+    }
+
+    pub(super) fn begin_project_rename(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(name) = self.projects.get(path).map(|p| p.label()) {
+            let target = RenameTarget::Project(path.to_path_buf());
+            self.rename_in_sidebar(target, name, "Nombre del proyecto", window, cx);
+        }
+    }
+
+    fn rename_in_sidebar(
+        &mut self,
+        target: RenameTarget,
+        name: String,
+        placeholder: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar = true;
+        let input = cx.new(|cx| {
+            let mut i = TextInput::new(placeholder, cx);
+            i.set_text(name, cx);
+            i
+        });
+        let focus = input.focus_handle(cx);
+        window.focus(&focus);
+        let subscriptions = vec![
+            cx.subscribe_in(&input, window, |root, _, event, window, cx| match event {
+                InputEvent::Submit { .. } => root.finish_rename(true, window, cx),
+                InputEvent::Cancel => root.finish_rename(false, window, cx),
+                _ => {}
+            }),
+            cx.on_blur(&focus, window, |root, window, cx| {
+                root.finish_rename(true, window, cx)
+            }),
+        ];
+        self.rename = Some(Rename {
+            target,
+            input,
+            _subscriptions: subscriptions,
+        });
+        cx.notify();
+    }
+
+    fn finish_rename(&mut self, accept: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.rename.take() else {
+            return;
+        };
+        let text = rename.input.read(cx).text().trim().to_string();
+        if accept {
+            match rename.target {
+                RenameTarget::Workspace(id) if !text.is_empty() => {
+                    if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == id) {
+                        w.name = text;
+                    }
+                }
+                RenameTarget::Workspace(_) => {}
+                // Vacío: recupera el nombre de la carpeta.
+                RenameTarget::Project(path) => {
+                    if let Err(e) = self.projects.rename(&path, &text) {
+                        self.show_toast(format!("No se pudo guardar la lista: {e}"), cx);
+                    }
+                }
+            }
+        }
+        self.focus_active(window, cx);
+        self.changed(cx);
+    }
+
+    pub(super) fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.current_cwd(cx);
+        self.new_tab_in(cwd, window, cx);
+    }
+
+    pub(super) fn new_tab_in(
+        &mut self,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.create_pane(cwd, window, cx);
+        let id = self.id();
+        let ws = &mut self.workspaces[self.active];
+        let at = ws.active + 1;
+        ws.tabs.insert(
+            at,
+            Tab {
+                id,
+                root: Node::leaf(pane),
+                active: pane,
+                zoomed: false,
+            },
+        );
+        ws.active = at;
+        self.overlay = None;
+        self.focus_active(window, cx);
+        self.changed(cx);
+    }
+
+    pub(super) fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = &mut self.workspaces[self.active];
+        if index < ws.tabs.len() {
+            ws.active = index;
+            self.overlay = None;
+            self.focus_active(window, cx);
+            self.changed(cx);
+        }
+    }
+
+    pub(super) fn close_tab(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let panes: Vec<PaneId> = self
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .find(|t| t.id == tab_id)
+            .map(|t| t.root.panes())
+            .unwrap_or_default();
+        let agents = self.agents_in(&panes, cx);
+        self.confirm(
+            (agents > 0).then(|| {
+                (
+                    format!("La pestaña tiene {}", plural_agents(agents)),
+                    "Al cerrarla se terminan sus procesos.".into(),
+                    "Cerrar pestaña",
+                )
+            }),
+            window,
+            cx,
+            move |root, window, cx| {
+                let found =
+                    root.workspaces.iter().enumerate().find_map(|(w, ws)| {
+                        Some((w, ws.tabs.iter().position(|t| t.id == tab_id)?))
+                    });
+                let Some((w, t)) = found else { return };
+                for p in root.workspaces[w].tabs[t].root.panes() {
+                    root.panes.remove(&p);
+                }
+                root.workspaces[w].tabs.remove(t);
+                root.after_tab_removed(w, cx);
+                if !root.workspaces.is_empty() {
+                    root.focus_active(window, cx);
+                    root.changed(cx);
+                }
+            },
+        );
+    }
+
+    // --- Disposición ---------------------------------------------------------------
+
+    pub(super) fn area_rect(&self) -> Rect {
+        Rect::new(
+            0.0,
+            0.0,
+            self.area.size.width.into(),
+            self.area.size.height.into(),
+        )
+    }
+
+    fn apply_preset(&mut self, preset: Preset, window: &mut Window, cx: &mut Context<Self>) {
+        let mut panes = self.workspace().tab().root.panes();
+        while panes.len() < preset.pane_count() {
+            let cwd = self.current_cwd(cx);
+            let new = self.create_pane(cwd, window, cx);
+            panes.push(new);
+        }
+        if let Some(root) = Node::from_preset(preset, &panes) {
+            let tab = self.tab_mut();
+            tab.root = root;
+            tab.zoomed = false;
+        }
+        self.overlay = None;
+        self.focus_active(window, cx);
+        self.changed(cx);
+    }
+
+    fn focus_direction(&mut self, d: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tab_mut();
+        if let Some(next) = tab.root.neighbor(tab.active, d) {
+            tab.active = next;
+            tab.zoomed = false;
+            self.focus_active(window, cx);
+        }
+    }
+
+    fn cycle_pane(&mut self, step: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tab_mut();
+        let panes = tab.root.panes();
+        let i = panes.iter().position(|p| *p == tab.active).unwrap_or(0) as i32;
+        tab.active = panes[(i + step).rem_euclid(panes.len() as i32) as usize];
+        self.focus_active(window, cx);
+    }
+
+    fn grow(&mut self, d: Direction, cx: &mut Context<Self>) {
+        let tab = self.tab_mut();
+        tab.root.nudge(tab.active, d, 0.04);
+        self.changed(cx);
+    }
+
+    pub(super) fn toggle_zoom(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((w, t)) = self.locate(id) {
+            let tab = &mut self.workspaces[w].tabs[t];
+            let same = tab.active == id;
+            tab.active = id;
+            tab.zoomed = !(tab.zoomed && same) && tab.root.panes().len() > 1;
+            self.focus_active(window, cx);
+            self.changed(cx);
+        }
+    }
+
+    pub(super) fn equalize_split(&mut self, path: &[usize], cx: &mut Context<Self>) {
+        self.tab_mut().root.equalize_at(path);
+        self.changed(cx);
+    }
+
+    pub(super) fn begin_drag(&mut self, divider: Divider, position: gpui::Point<Pixels>) {
+        let last = match divider.axis {
+            Axis::Horizontal => position.x,
+            Axis::Vertical => position.y,
+        };
+        self.drag = Some(Drag {
+            divider,
+            last: last.into(),
+        });
+    }
+
+    pub(super) fn on_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.resizing_side {
+            if event.pressed_button.is_none() {
+                self.resizing_side = false;
+                self.changed(cx);
+                return;
+            }
+            let total = f32::from(window.viewport_size().width);
+            let width = total - f32::from(event.position.x) - GAP;
+            self.side_width = width.clamp(MIN_SIDE_WIDTH, (total * 0.6).max(MIN_SIDE_WIDTH));
+            cx.notify();
+            return;
+        }
+        let Some(mut drag) = self.drag.take() else {
+            return;
+        };
+        if event.pressed_button.is_none() {
+            self.changed(cx);
+            return;
+        }
+        let area = self.area_rect();
+        let now: f32 = match drag.divider.axis {
+            Axis::Horizontal => event.position.x,
+            Axis::Vertical => event.position.y,
+        }
+        .into();
+        let tab = self.tab_mut();
+        if let Some(extent) = tab.root.split_extent(&drag.divider.path, area, GAP)
+            && extent > 0.0
+        {
+            let delta = (now - drag.last) / extent;
+            tab.root
+                .resize(&drag.divider.path, drag.divider.index, delta);
+        }
+        drag.last = now;
+        self.drag = Some(drag);
+        cx.notify();
+    }
+
+    pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() | std::mem::take(&mut self.resizing_side) {
+            self.changed(cx);
+        }
+    }
+
+    // --- Agentes --------------------------------------------------------------------
+
+    fn scan_targets(&self, cx: &App) -> Vec<ScanTarget> {
+        self.panes
+            .iter()
+            .filter_map(|(id, p)| {
+                let t = p.view.read(cx);
+                let t = t.terminal()?;
+                Some(ScanTarget {
+                    pane: *id,
+                    master: t.master(),
+                    activity: t.activity(),
+                })
+            })
+            .collect()
+    }
+
+    fn apply_scan(
+        &mut self,
+        found: Vec<(PaneId, PaneProcess)>,
+        elapsed_ms: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspaces.is_empty() {
+            return;
+        }
+        let visible = self.visible_panes();
+        let window_active = window.is_window_active();
+        let (mut live, mut runs) = (Vec::new(), Vec::new());
+        let mut finished: Option<(PaneId, AgentKind, AgentState)> = None;
+        let mut changed = false;
+
+        for (id, process) in found {
+            let Some(view) = self.pane(id).cloned() else {
+                continue;
+            };
+            if let Some(a) = &process.agent {
+                let cwd = a
+                    .cwd
+                    .clone()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                if a.kind.has_usage() {
+                    live.push(LiveQuery {
+                        pane: id,
+                        agent: a.kind.id(),
+                        key: match &a.session_id {
+                            Some(s) => SessionKey::Id(s.clone()),
+                            None => SessionKey::Project {
+                                cwd: cwd.clone(),
+                                since_ms: a.started_ms,
+                            },
+                        },
+                    });
+                }
+                runs.push(RunSample {
+                    key: format!("{}-{}", a.pid, a.started_ms),
+                    agent: a.kind.id(),
+                    cwd,
+                    started_ms: a.started_ms,
+                    busy_delta_ms: if a.state == AgentState::Working {
+                        elapsed_ms.min(5_000)
+                    } else {
+                        0
+                    },
+                });
+            }
+            view.update(cx, |v, cx| {
+                if v.process == process {
+                    return;
+                }
+                let was = v.process.agent.as_ref().map(|a| (a.pid, a.state));
+                if let Some(a) = &process.agent
+                    && was == Some((a.pid, AgentState::Working))
+                    && a.state != AgentState::Working
+                {
+                    let watching = window_active && v.focus.is_focused(window);
+                    if !watching {
+                        v.attention = true;
+                        if !(window_active && visible.contains(&id)) {
+                            finished = Some((id, a.kind, a.state));
+                        }
+                    }
+                }
+                if process.agent.is_none() {
+                    v.usage = None;
+                }
+                v.process = process;
+                changed = true;
+                cx.notify();
+            });
+        }
+
+        if let Some((id, kind, state)) = finished {
+            let place = self
+                .locate(id)
+                .map(|(w, _)| self.workspaces[w].name.clone())
+                .unwrap_or_default();
+            let verb = match state {
+                AgentState::NeedsInput => "te necesita",
+                _ => "terminó",
+            };
+            self.show_toast(
+                format!("{} {verb} en «{place}» · ⌘J para ir", kind.label()),
+                cx,
+            );
+            if !window_active {
+                platform::request_attention();
+            }
+        }
+        let usage = self.usage.read(cx);
+        usage.send(Request::SetLive(live));
+        if !runs.is_empty() {
+            usage.send(Request::Runs(runs));
+        }
+        self.update_badge(cx);
+        self.poll_repo(window_active, cx);
+        self.poll_sessions(cx);
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// El Dock muestra cuántos paneles esperan al usuario.
+    fn update_badge(&mut self, cx: &App) {
+        let count = self
+            .panes
+            .values()
+            .filter(|p| p.view.read(cx).attention)
+            .count();
+        if count != self.badge {
+            self.badge = count;
+            platform::set_badge(count);
+        }
+    }
+
+    fn visible_panes(&self) -> HashSet<PaneId> {
+        if self.overlay.is_some() {
+            return HashSet::new();
+        }
+        let tab = self.workspace().tab();
+        if tab.zoomed {
+            HashSet::from([tab.active])
+        } else {
+            tab.root.panes().into_iter().collect()
+        }
+    }
+
+    /// Avanza los indicadores animados solo si hay algún agente trabajando.
+    fn animate(&mut self, cx: &mut Context<Self>) {
+        let working = self.panes.values().any(|p| {
+            p.view
+                .read(cx)
+                .process
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.state == AgentState::Working)
+        });
+        if working {
+            self.tick = self.tick.wrapping_add(1);
+            cx.notify();
+        }
+    }
+
+    /// Paneles con agentes, en el orden en que aparecen en la barra lateral.
+    pub(super) fn live_agents(&self, cx: &App) -> Vec<PaneId> {
+        self.workspaces
+            .iter()
+            .flat_map(|w| w.panes())
+            .filter(|p| {
+                self.pane(*p)
+                    .is_some_and(|v| v.read(cx).process.agent.is_some())
+            })
+            .collect()
+    }
+
+    /// Salta al agente que espera atención o, si no hay, al siguiente.
+    fn next_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let agents = self.live_agents(cx);
+        let current = self.active_pane();
+        let waiting = agents.iter().copied().find(|p| {
+            *p != current
+                && self.pane(*p).is_some_and(|v| {
+                    let v = v.read(cx);
+                    let asks = |a: &crate::agents::LiveAgent| a.state == AgentState::NeedsInput;
+                    v.attention || v.process.agent.as_ref().is_some_and(asks)
+                })
+        });
+        let next = waiting.or_else(|| {
+            let i = agents.iter().position(|p| *p == current);
+            let start = i.map_or(0, |i| i + 1);
+            agents.get(start % agents.len().max(1)).copied()
+        });
+        match next {
+            Some(id) => self.reveal(id, window, cx),
+            None => self.show_toast("No hay agentes abiertos en ningún panel", cx),
+        }
+    }
+
+    fn launch_agent(&mut self, kind: AgentKind, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.active_pane();
+        if let Some(id) = self.split(target, Axis::Horizontal, window, cx) {
+            self.run_in(id, kind.id_command().into(), cx);
+        }
+    }
+
+    // --- Paleta, estadísticas, avisos -------------------------------------------------
+
+    fn open_palette(
+        &mut self,
+        placeholder: &'static str,
+        entries: Vec<Entry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let palette = cx.new(|cx| Palette::new(placeholder, entries, window, cx));
+        self.show_palette(palette, window, cx);
+    }
+
+    pub(super) fn show_palette(
+        &mut self,
+        palette: Entity<Palette>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&palette.focus_handle(cx));
+        let subscription =
+            cx.subscribe_in(&palette, window, |root, _, event, window, cx| match event {
+                PaletteEvent::Dismiss => root.close_palette(window, cx),
+                PaletteEvent::Run(command) => {
+                    let command = command.clone();
+                    root.close_palette(window, cx);
+                    root.run_command(command, window, cx);
+                }
+            });
+        self.palette = Some((palette, subscription));
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            let focus = match &self.overlay {
+                Some((Overlay::Settings(v), _)) => v.focus_handle(cx),
+                Some((Overlay::Diff(v), _)) => v.focus_handle(cx),
+                _ => self.focus.clone(),
+            };
+            window.focus(&focus);
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            Command::Action(a) => window.dispatch_action(a, cx),
+            Command::Workspace(i) => self.select_workspace(i, window, cx),
+            Command::Pane(id) => self.reveal(id, window, cx),
+            Command::Insert(text) => {
+                if let Some(v) = self.active_view() {
+                    v.update(cx, |v, cx| v.insert_command(&text, cx));
+                }
+            }
+            Command::LaunchAgent(kind) => self.launch_agent(kind, window, cx),
+            Command::Branch(branch) if branch.current => {}
+            Command::Branch(branch) => self.repo.update(cx, |r, cx| {
+                let notice = format!("Ahora en «{}»", branch.name);
+                r.run(
+                    "Cambiando de rama…",
+                    move |git| ops::switch(git, &branch),
+                    move |r, _, cx| {
+                        r.notice(notice, cx);
+                        r.refresh_pull_request(cx);
+                    },
+                    cx,
+                )
+            }),
+            Command::CreateBranch(name) => {
+                let from = self.branch_from.take();
+                self.repo.update(cx, |r, cx| {
+                    let notice = format!("Rama «{name}» creada");
+                    r.run(
+                        "Creando rama…",
+                        move |git| match from {
+                            Some(hash) => ops::branch_at(git, &name, &hash),
+                            None => ops::create_branch(git, &name),
+                        },
+                        move |r, _, cx| r.notice(notice, cx),
+                        cx,
+                    )
+                })
+            }
+            Command::Font(family) => self.store_config("font.family", family, window, cx),
+            Command::Project(path) => {
+                self.open_project(&path, OpenIn::Tab, window, cx);
+            }
+        }
+    }
+
+    fn palette_entries(&self, cx: &App) -> Vec<Entry> {
+        let action = |icon, label: &'static str, a: Box<dyn gpui::Action>| Entry {
+            icon,
+            label: label.into(),
+            detail: "".into(),
+            command: Command::Action(a),
+            mono: false,
+        };
+        let mut out = vec![
+            action(
+                Icon::SplitRight,
+                "Dividir a la derecha",
+                Box::new(SplitRight),
+            ),
+            action(Icon::SplitDown, "Dividir hacia abajo", Box::new(SplitDown)),
+            action(Icon::Plus, "Nueva pestaña", Box::new(NewTab)),
+            action(
+                Icon::Layers,
+                "Nuevo espacio de trabajo",
+                Box::new(NewWorkspace),
+            ),
+            action(Icon::Folder, "Abrir un proyecto…", Box::new(OpenProject)),
+            action(
+                Icon::Plus,
+                "Añadir carpeta a proyectos…",
+                Box::new(AddProject),
+            ),
+            action(
+                Icon::Plus,
+                "Añadir la carpeta actual a proyectos",
+                Box::new(AddCurrentProject),
+            ),
+            action(Icon::Branch, "Panel de cambios", Box::new(ToggleChanges)),
+            action(
+                Icon::History,
+                "Historial de sesiones",
+                Box::new(ToggleSessions),
+            ),
+            action(
+                Icon::Chart,
+                "Estadísticas de agentes",
+                Box::new(ToggleStats),
+            ),
+            action(
+                Icon::Agent,
+                "Ir al agente que te espera",
+                Box::new(NextAgent),
+            ),
+        ];
+        for kind in &self.installed_agents {
+            out.push(Entry {
+                icon: Icon::Agent,
+                label: format!("Abrir {} en un panel nuevo", kind.label()).into(),
+                detail: "agente".into(),
+                command: Command::LaunchAgent(*kind),
+                mono: false,
+            });
+        }
+        out.extend([
+            action(
+                Icon::Clock,
+                "Historial de comandos",
+                Box::new(CommandHistory),
+            ),
+            action(
+                Icon::Grid,
+                "Disposición: cuadrícula 2×2",
+                Box::new(LayoutGrid),
+            ),
+            action(
+                Icon::SplitRight,
+                "Disposición: dos columnas",
+                Box::new(LayoutColumns),
+            ),
+            action(
+                Icon::SplitRight,
+                "Disposición: tres columnas",
+                Box::new(LayoutThreeColumns),
+            ),
+            action(
+                Icon::SplitDown,
+                "Disposición: dos filas",
+                Box::new(LayoutRows),
+            ),
+            action(
+                Icon::Grid,
+                "Disposición: principal y pila",
+                Box::new(LayoutMainStack),
+            ),
+            action(
+                Icon::Grid,
+                "Igualar tamaño de paneles",
+                Box::new(EqualizePanes),
+            ),
+            action(
+                Icon::Maximize,
+                "Ampliar o restaurar panel",
+                Box::new(ToggleZoom),
+            ),
+            action(
+                Icon::Arrow,
+                "Intercambiar con el panel siguiente",
+                Box::new(SwapNext),
+            ),
+            action(Icon::Close, "Cerrar panel", Box::new(ClosePane)),
+            action(Icon::Close, "Cerrar pestaña", Box::new(CloseTab)),
+            action(
+                Icon::Close,
+                "Cerrar espacio de trabajo",
+                Box::new(CloseWorkspace),
+            ),
+            action(
+                Icon::Layers,
+                "Renombrar espacio de trabajo",
+                Box::new(RenameWorkspace),
+            ),
+            action(Icon::Search, "Buscar en el panel", Box::new(Find)),
+            action(Icon::Terminal, "Limpiar panel", Box::new(ClearBuffer)),
+            action(Icon::ChevronUp, "Bloque anterior", Box::new(PreviousBlock)),
+            action(Icon::ChevronDown, "Bloque siguiente", Box::new(NextBlock)),
+            action(
+                Icon::Sidebar,
+                "Mostrar u ocultar barra lateral",
+                Box::new(ToggleSidebar),
+            ),
+            action(Icon::Settings, "Cambiar tema", Box::new(CycleTheme)),
+            action(
+                Icon::Settings,
+                "Aumentar tamaño de letra",
+                Box::new(IncreaseFont),
+            ),
+            action(
+                Icon::Settings,
+                "Reducir tamaño de letra",
+                Box::new(DecreaseFont),
+            ),
+            action(Icon::Settings, "Configuración", Box::new(OpenSettings)),
+            action(Icon::User, "Cuenta de GitHub", Box::new(GithubAccount)),
+            action(Icon::Settings, "Editar config.toml", Box::new(OpenConfig)),
+            action(
+                Icon::Settings,
+                "Recargar configuración",
+                Box::new(ReloadConfig),
+            ),
+        ]);
+        for id in self.live_agents(cx) {
+            let Some(view) = self.pane(id) else { continue };
+            let v = view.read(cx);
+            let (Some(a), Some((w, _))) = (&v.process.agent, self.locate(id)) else {
+                continue;
+            };
+            out.push(Entry {
+                icon: Icon::Agent,
+                label: format!("Ir a {} · {}", a.kind.label(), self.workspaces[w].name).into(),
+                detail: format!("agente · {}", a.state.label().to_lowercase()).into(),
+                command: Command::Pane(id),
+                mono: false,
+            });
+        }
+        out.extend(self.project_entries("Abrir proyecto "));
+        for (i, w) in self.workspaces.iter().enumerate() {
+            out.push(Entry {
+                icon: Icon::Layers,
+                label: format!("Ir al espacio {}", w.name).into(),
+                detail: "".into(),
+                command: Command::Workspace(i),
+                mono: false,
+            });
+        }
+        out
+    }
+
+    /// Primero lo ejecutado aquí (el panel activo delante) y luego el historial
+    /// del shell.
+    fn history_entries(&self, cx: &App) -> Vec<Entry> {
+        let mut seen = HashSet::new();
+        let active = self.active_pane();
+        let mut ids: Vec<PaneId> = self.panes.keys().copied().collect();
+        ids.sort_by_key(|id| (*id != active, *id));
+        let home = dirs::home_dir().unwrap_or_default();
+        ids.into_iter()
+            .filter_map(|id| self.pane(id))
+            .flat_map(|v| v.read(cx).recent_commands())
+            .chain(crate::terminal::history::load(&home))
+            .filter(|c| seen.insert(c.clone()))
+            .map(|c| Entry {
+                icon: Icon::Clock,
+                label: c.lines().collect::<Vec<_>>().join(" ↩ ").into(),
+                detail: "".into(),
+                command: Command::Insert(c),
+                mono: true,
+            })
+            .collect()
+    }
+
+    fn set_overlay(
+        &mut self,
+        overlay: Overlay,
+        subscription: Subscription,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = match &overlay {
+            Overlay::Stats(_) => self.focus.clone(),
+            Overlay::Settings(v) => v.focus_handle(cx),
+            Overlay::Diff(v) => v.focus_handle(cx),
+        };
+        self.overlay = Some((overlay, subscription));
+        window.focus(&focus);
+        cx.notify();
+    }
+
+    pub(super) fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.take().is_some() {
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn stats_open(&self) -> bool {
+        matches!(self.overlay, Some((Overlay::Stats(_), _)))
+    }
+
+    pub(super) fn settings_open(&self) -> bool {
+        matches!(self.overlay, Some((Overlay::Settings(_), _)))
+    }
+
+    pub(super) fn toggle_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stats_open() {
+            return self.close_overlay(window, cx);
+        }
+        let usage = self.usage.clone();
+        usage.read(cx).send(Request::Refresh);
+        let view = cx.new(|cx| Dashboard::new(usage, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |root, _, DashboardEvent::Close, window, cx| root.close_overlay(window, cx),
+        );
+        self.set_overlay(Overlay::Stats(view), subscription, window, cx);
+    }
+
+    pub(super) fn open_settings(
+        &mut self,
+        section: Option<Section>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((Overlay::Settings(view), _)) = &self.overlay {
+            match section {
+                Some(s) => view.clone().update(cx, |v, cx| v.show(s, cx)),
+                // Repetir ⌘, la cierra.
+                None => self.close_overlay(window, cx),
+            }
+            return;
+        }
+        let (github, installed) = (self.github.clone(), self.installed_agents.clone());
+        let section = section.unwrap_or(Section::General);
+        let view = cx.new(|cx| SettingsView::new(section, github, installed, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, |root, _, event, window, cx| match event {
+                SettingsEvent::Close => root.close_overlay(window, cx),
+                SettingsEvent::Changed => root.reload_config(false, window, cx),
+                SettingsEvent::PickFont => root.pick_font(window, cx),
+                SettingsEvent::OpenPath(path) => cx.open_with_system(path),
+                SettingsEvent::Notice(text) => root.show_toast(text.clone(), cx),
+                SettingsEvent::Suggest(command) => {
+                    root.close_overlay(window, cx);
+                    if let Some(v) = root.active_view() {
+                        v.update(cx, |v, cx| v.insert_command(command, cx));
+                    }
+                }
+            });
+        self.set_overlay(Overlay::Settings(view), subscription, window, cx);
+    }
+
+    fn pick_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = Settings::get(cx).font_family.clone();
+        let mut fonts = cx.text_system().all_font_names();
+        fonts.sort();
+        fonts.dedup();
+        let entries = fonts
+            .into_iter()
+            .filter(|f| is_monospace(f, cx))
+            .map(|f| Entry {
+                icon: if f == current {
+                    Icon::Check
+                } else {
+                    Icon::Terminal
+                },
+                label: f.clone().into(),
+                detail: "".into(),
+                command: Command::Font(f),
+                mono: false,
+            })
+            .collect();
+        let palette = cx.new(|cx| Palette::new("Elige una fuente…", entries, window, cx));
+        self.show_palette(palette, window, cx);
+    }
+
+    // --- Cambios (git) ------------------------------------------------------------------
+
+    pub(super) fn toggle_side(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let next = (self.side != Some(side)).then_some(side);
+        self.show_side(next, window, cx);
+    }
+
+    pub(super) fn show_side(
+        &mut self,
+        side: Option<Side>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.side = side;
+        self.sessions
+            .update(cx, |s, cx| s.set_active(side == Some(Side::Sessions), cx));
+        match side {
+            Some(Side::Changes) => {
+                self.focus_active(window, cx);
+                self.follow_repo(cx);
+                self.repo.update(cx, |r, cx| {
+                    r.refresh(cx);
+                    r.refresh_pull_request(cx);
+                });
+            }
+            Some(Side::Sessions) => {
+                self.poll_sessions(cx);
+                self.sessions.update(cx, |s, cx| s.focus_search(window, cx));
+            }
+            None => self.focus_active(window, cx),
+        }
+        self.changed(cx);
+    }
+
+    /// El panel de cambios muestra el repositorio del panel activo.
+    fn follow_repo(&mut self, cx: &mut Context<Self>) {
+        let dir = self.active_view().and_then(|v| v.read(cx).cwd());
+        self.repo.update(cx, |r, cx| r.set_dir(dir, cx));
+    }
+
+    fn poll_repo(&mut self, window_active: bool, cx: &mut Context<Self>) {
+        if self.side != Some(Side::Changes) {
+            return;
+        }
+        self.follow_repo(cx);
+        if !window_active {
+            return;
+        }
+        self.scans += 1;
+        if self.scans.is_multiple_of(2) {
+            self.repo.update(cx, |r, cx| r.refresh(cx));
+        }
+        if self.last_pr_check.elapsed() > PR_CHECK {
+            self.last_pr_check = Instant::now();
+            self.repo.update(cx, |r, cx| r.refresh_pull_request(cx));
+        }
+        if Settings::get(cx).config.git.auto_fetch && self.last_fetch.elapsed() > AUTO_FETCH {
+            self.last_fetch = Instant::now();
+            self.repo.update(cx, |r, cx| {
+                let has_remote = r.status.as_ref().is_some_and(|s| !s.remotes.is_empty());
+                if has_remote {
+                    r.run("Consultando remoto…", ops::fetch, |_, _, _| {}, cx);
+                }
+            });
+        }
+    }
+
+    fn on_changes_event(
+        &mut self,
+        event: &ChangesEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ChangesEvent::Close => self.show_side(None, window, cx),
+            ChangesEvent::PickBranch => self.pick_branch(window, cx),
+            ChangesEvent::NewBranch => self.new_branch(None, window, cx),
+            ChangesEvent::OpenGithubSettings => {
+                self.open_settings(Some(Section::Github), window, cx)
+            }
+            ChangesEvent::OpenDiff {
+                source,
+                title,
+                commit,
+            } => {
+                let Some(git) = self.repo.read(cx).git.clone() else {
+                    return;
+                };
+                let repo = self.repo.clone();
+                let (source, title, commit) = (source.clone(), title.clone(), commit.clone());
+                let view = cx.new(|cx| DiffView::new(repo, git, source, title, commit, cx));
+                let subscription =
+                    cx.subscribe_in(&view, window, |root, _, event, window, cx| match event {
+                        DiffEvent::Close => root.close_overlay(window, cx),
+                        DiffEvent::BranchFrom(hash) => {
+                            root.new_branch(Some(hash.clone()), window, cx)
+                        }
+                        DiffEvent::Notice(text) => root.show_toast(text.clone(), cx),
+                    });
+                self.set_overlay(Overlay::Diff(view), subscription, window, cx);
+            }
+        }
+    }
+
+    // --- Historial de sesiones ----------------------------------------------------------
+
+    /// Mantiene al día la carpeta actual y las sesiones abiertas del panel.
+    fn poll_sessions(&mut self, cx: &mut Context<Self>) {
+        if self.side != Some(Side::Sessions) {
+            return;
+        }
+        // Casi todo cuelga de la carpeta personal: no sirve de filtro.
+        let here = self
+            .current_folder(cx)
+            .filter(|d| Some(d) != dirs::home_dir().as_ref())
+            .map(|dir| {
+                if let Some(p) = self.projects.owner(&dir) {
+                    return p.path.clone();
+                }
+                // El disco solo se mira al cambiar de carpeta.
+                match &self.repository {
+                    Some((known, root)) if *known == dir => root.clone(),
+                    _ => {
+                        let root = projects::repository(&dir).unwrap_or_else(|| dir.clone());
+                        self.repository = Some((dir, root.clone()));
+                        root
+                    }
+                }
+            });
+        let live = self
+            .panes
+            .iter()
+            .filter_map(|(id, p)| {
+                let agent = p.view.read(cx).process.agent.as_ref()?;
+                let session = agent.session_id.as_ref()?;
+                Some((format!("{}:{session}", agent.kind.id()), (*id, agent.state)))
+            })
+            .collect();
+        self.sessions.update(cx, |s, cx| {
+            s.set_here(here, cx);
+            s.set_live(live, cx);
+        });
+    }
+
+    fn on_sessions_event(
+        &mut self,
+        event: &SessionsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SessionsEvent::Close => self.show_side(None, window, cx),
+            SessionsEvent::Blur => self.focus_active(window, cx),
+            SessionsEvent::Reveal(pane) => self.reveal(*pane, window, cx),
+            SessionsEvent::Notice(text) => self.show_toast(text.clone(), cx),
+            SessionsEvent::OpenFolder(path) => {
+                self.open_project(path, OpenIn::Tab, window, cx);
+            }
+            SessionsEvent::EnableIndex => {
+                self.store_config("agents.index_sessions", true, window, cx)
+            }
+            SessionsEvent::Resume {
+                kind,
+                session,
+                place,
+                fork,
+            } => {
+                let Some(command) = sessions::resume_command(*kind, &session.id, *fork) else {
+                    self.show_toast("Esta sesión no se puede reanudar", cx);
+                    return;
+                };
+                // Cada agente busca la sesión a partir de su carpeta.
+                if let Some(id) = self.open_project(&session.cwd, *place, window, cx) {
+                    self.run_in(id, command, cx);
+                }
+            }
+        }
+    }
+
+    fn pick_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(git) = self.repo.read(cx).git.clone() else {
+            return;
+        };
+        self.branch_from = None;
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { ops::branches(&git) })
+                .await;
+            let _ = this.update_in(cx, |root, window, cx| {
+                let entries = found
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|b| Entry {
+                        icon: if b.current { Icon::Check } else { Icon::Branch },
+                        label: b.name.clone().into(),
+                        detail: if b.current {
+                            "actual".into()
+                        } else if b.remote {
+                            "remota".into()
+                        } else {
+                            "".into()
+                        },
+                        command: Command::Branch(b),
+                        mono: false,
+                    })
+                    .collect();
+                let palette = cx.new(|cx| {
+                    Palette::new(
+                        "Cambia de rama o escribe un nombre nuevo…",
+                        entries,
+                        window,
+                        cx,
+                    )
+                    .with_create(create_branch_entry)
+                });
+                root.show_palette(palette, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn new_branch(&mut self, from: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.branch_from = from;
+        let palette = cx.new(|cx| {
+            Palette::new("Nombre de la rama nueva…", Vec::new(), window, cx)
+                .with_create(create_branch_entry)
+        });
+        self.show_palette(palette, window, cx);
+    }
+
+    pub(super) fn show_toast(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.toast = Some(text.into());
+        self.toast_generation += 1;
+        let generation = self.toast_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = this.update(cx, |r, cx| {
+                if r.toast_generation == generation {
+                    r.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // --- Configuración ------------------------------------------------------------------
+
+    fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        cx.set_global(theme);
+        for p in self.panes.values() {
+            p.view.update(cx, |v, cx| v.apply_settings(cx));
+        }
+        cx.refresh_windows();
+    }
+
+    /// Guarda un valor en config.toml y lo aplica.
+    fn store_config(
+        &mut self,
+        key: &str,
+        value: impl Into<toml_edit::Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match Config::store(key, value) {
+            Ok(()) => self.reload_config(false, window, cx),
+            Err(e) => self.show_toast(e, cx),
+        }
+    }
+
+    fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let i = THEMES
+            .iter()
+            .position(|t| t.id == cx.theme().id)
+            .unwrap_or(0);
+        let theme = &THEMES[(i + 1) % THEMES.len()];
+        self.show_toast(format!("Tema: {}", theme.name), cx);
+        self.store_config("theme", theme.id, window, cx);
+    }
+
+    fn set_font_size(&mut self, size: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.store_config("font.size", size.clamp(7.0, 48.0) as f64, window, cx);
+    }
+
+    fn reload_config(&mut self, announce: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (config, error) = Config::load();
+        if let Some(e) = error {
+            self.show_toast(format!("No se aplicó la configuración. {e}"), cx);
+            return;
+        }
+        let fonts = cx.text_system().all_font_names();
+        window.set_background_appearance(background_for(&config));
+        self.usage
+            .read(cx)
+            .send(Request::SetPrices(config.prices()));
+        let theme = Theme::by_id(&config.theme);
+        cx.update_global::<Settings, _>(|s, _| {
+            s.font_family = Settings::resolve_font(&config.font.family, &fonts);
+            s.font_size = config.font.size;
+            s.config = config;
+        });
+        let index = Settings::get(cx).config.agents.index_sessions;
+        self.sessions.update(cx, |s, cx| s.set_enabled(index, cx));
+        self.set_theme(theme, cx);
+        if announce {
+            self.show_toast("Configuración recargada", cx);
+        }
+        self.changed(cx);
+    }
+
+    fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let working = self
+            .panes
+            .values()
+            .filter(|p| {
+                let v = p.view.read(cx);
+                v.process
+                    .agent
+                    .as_ref()
+                    .is_some_and(|a| a.state != AgentState::Idle)
+            })
+            .count();
+        self.confirm(
+            (working > 0).then(|| {
+                (
+                    format!("Hay {} trabajando", plural_agents(working)),
+                    "Al salir se terminan sus procesos.".into(),
+                    "Salir",
+                )
+            }),
+            window,
+            cx,
+            |root, _, cx| {
+                root.quitting = true;
+                root.save(cx);
+                cx.quit();
+            },
+        );
+    }
+
+    /// `false` si el cierre de la ventana debe esperar una confirmación.
+    pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.quitting {
+            self.request_quit(window, cx);
+        }
+        self.quitting
+    }
+
+    /// Registra los manejadores de acciones sobre el elemento raíz.
+    pub(super) fn with_actions(&self, el: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        use Direction::*;
+        macro_rules! on {
+            ($el:expr, $($action:ident => |$r:ident, $w:ident, $c:ident| $body:expr;)*) => {
+                $el$(.on_action(cx.listener(|$r, _: &$action, $w, $c| { let _ = (&$r, &$w, &$c); $body; })))*
+            };
+        }
+        on!(el,
+            Quit => |r, w, cx| r.request_quit(w, cx);
+            OpenConfig => |r, w, cx| match Config::ensure_file() {
+                Ok(path) => cx.open_with_system(&path),
+                Err(e) => r.show_toast(format!("No se pudo crear la configuración: {e}"), cx),
+            };
+            ReloadConfig => |r, w, cx| r.reload_config(true, w, cx);
+            OpenSettings => |r, w, cx| r.open_settings(None, w, cx);
+            GithubAccount => |r, w, cx| r.open_settings(Some(Section::Github), w, cx);
+            ToggleChanges => |r, w, cx| r.toggle_side(Side::Changes, w, cx);
+            ToggleSessions => |r, w, cx| r.toggle_side(Side::Sessions, w, cx);
+            CycleTheme => |r, w, cx| r.cycle_theme(w, cx);
+            NewWorkspace => |r, w, cx| r.new_workspace(w, cx);
+            RenameWorkspace => |r, w, cx| r.begin_rename(r.active, w, cx);
+            CloseWorkspace => |r, w, cx| r.close_workspace(r.active, w, cx);
+            NextWorkspace => |r, w, cx| r.select_workspace((r.active + 1) % r.workspaces.len(), w, cx);
+            PreviousWorkspace => |r, w, cx| {
+                let n = r.workspaces.len();
+                r.select_workspace((r.active + n - 1) % n, w, cx)
+            };
+            AddProject => |r, w, cx| r.choose_project_folder(cx);
+            AddCurrentProject => |r, w, cx| r.add_current_folder(cx);
+            OpenProject => |r, w, cx| r.pick_project(w, cx);
+            NewTab => |r, w, cx| r.new_tab(w, cx);
+            CloseTab => |r, w, cx| r.close_tab(r.workspace().tab().id, w, cx);
+            NextTab => |r, w, cx| {
+                let ws = r.workspace();
+                r.select_tab((ws.active + 1) % ws.tabs.len(), w, cx)
+            };
+            PreviousTab => |r, w, cx| {
+                let ws = r.workspace();
+                r.select_tab((ws.active + ws.tabs.len() - 1) % ws.tabs.len(), w, cx)
+            };
+            SplitRight => |r, w, cx| { r.split(r.active_pane(), Axis::Horizontal, w, cx); };
+            SplitDown => |r, w, cx| { r.split(r.active_pane(), Axis::Vertical, w, cx); };
+            ClosePane => |r, w, cx| {
+                if r.overlay.is_some() { r.close_overlay(w, cx) }
+                else { r.close_pane(r.active_pane(), w, cx) }
+            };
+            ToggleZoom => |r, w, cx| r.toggle_zoom(r.active_pane(), w, cx);
+            EqualizePanes => |r, w, cx| { r.tab_mut().root.equalize(); r.changed(cx) };
+            FocusLeft => |r, w, cx| r.focus_direction(Left, w, cx);
+            FocusRight => |r, w, cx| r.focus_direction(Right, w, cx);
+            FocusUp => |r, w, cx| r.focus_direction(Up, w, cx);
+            FocusDown => |r, w, cx| r.focus_direction(Down, w, cx);
+            NextPane => |r, w, cx| r.cycle_pane(1, w, cx);
+            PreviousPane => |r, w, cx| r.cycle_pane(-1, w, cx);
+            GrowLeft => |r, w, cx| r.grow(Left, cx);
+            GrowRight => |r, w, cx| r.grow(Right, cx);
+            GrowUp => |r, w, cx| r.grow(Up, cx);
+            GrowDown => |r, w, cx| r.grow(Down, cx);
+            SwapNext => |r, w, cx| {
+                let tab = r.tab_mut();
+                let panes = tab.root.panes();
+                if let Some(i) = panes.iter().position(|p| *p == tab.active) {
+                    let other = panes[(i + 1) % panes.len()];
+                    let active = tab.active;
+                    tab.root.swap(active, other);
+                    r.changed(cx)
+                }
+            };
+            LayoutColumns => |r, w, cx| r.apply_preset(Preset::Columns(2), w, cx);
+            LayoutThreeColumns => |r, w, cx| r.apply_preset(Preset::Columns(3), w, cx);
+            LayoutRows => |r, w, cx| r.apply_preset(Preset::Rows(2), w, cx);
+            LayoutGrid => |r, w, cx| r.apply_preset(Preset::Grid, w, cx);
+            LayoutMainStack => |r, w, cx| r.apply_preset(Preset::MainStack, w, cx);
+            ToggleSidebar => |r, w, cx| { r.sidebar = !r.sidebar; r.changed(cx) };
+            ToggleStats => |r, w, cx| r.toggle_stats(w, cx);
+            TogglePalette => |r, w, cx| {
+                if r.palette.is_some() { r.close_palette(w, cx) }
+                else {
+                    let entries = r.palette_entries(cx);
+                    r.open_palette("Busca una acción, un espacio o un agente…", entries, w, cx)
+                }
+            };
+            CommandHistory => |r, w, cx| {
+                let entries = r.history_entries(cx);
+                r.open_palette("Busca en el historial de comandos…", entries, w, cx)
+            };
+            NextAgent => |r, w, cx| r.next_agent(w, cx);
+            IncreaseFont => |r, w, cx| r.set_font_size(Settings::get(cx).font_size + 1.0, w, cx);
+            DecreaseFont => |r, w, cx| r.set_font_size(Settings::get(cx).font_size - 1.0, w, cx);
+            ResetFont => |r, w, cx| r.set_font_size(crate::config::FontConfig::default().size, w, cx);
+            Minimize => |r, w, cx| w.minimize_window();
+            ToggleFullscreen => |r, w, cx| w.toggle_fullscreen();
+        )
+        .on_action(cx.listener(|r, a: &SelectWorkspace, w, cx| r.select_workspace(a.0, w, cx)))
+        .on_action(cx.listener(|r, a: &SelectProject, w, cx| r.open_nth_project(a.0, w, cx)))
+    }
+
+    /// Tamaño de área aproximado antes del primer dibujo.
+    pub(super) fn set_area(&mut self, bounds: Bounds<Pixels>) {
+        if bounds.size.width > px(0.) {
+            self.area = bounds;
+        }
+    }
+}
+
+/// Entrada de la paleta para crear una rama con lo escrito.
+fn create_branch_entry(text: &str) -> Option<Entry> {
+    let name = ops::branch_name(text);
+    (!name.is_empty()).then(|| Entry {
+        icon: Icon::Plus,
+        label: format!("Crear rama «{name}»").into(),
+        detail: "".into(),
+        command: Command::CreateBranch(name),
+        mono: false,
+    })
+}
+
+/// Una fuente es monoespaciada si «i» y «M» ocupan lo mismo.
+fn is_monospace(family: &str, cx: &App) -> bool {
+    let text = cx.text_system();
+    let id = text.resolve_font(&gpui::font(family.to_string()));
+    let width = |c| text.advance(id, px(16.), c).map(|s| f32::from(s.width));
+    match (width('i'), width('M')) {
+        (Ok(a), Ok(b)) => a > 0.0 && (a - b).abs() < 0.01,
+        _ => false,
+    }
+}
+
+pub fn background_for(config: &Config) -> gpui::WindowBackgroundAppearance {
+    use gpui::WindowBackgroundAppearance::*;
+    match (config.window.opacity < 1.0, config.window.blur) {
+        (true, true) => Blurred,
+        (true, false) => Transparent,
+        _ => Opaque,
+    }
+}
+
+fn plural_agents(n: usize) -> String {
+    if n == 1 {
+        "1 agente".into()
+    } else {
+        format!("{n} agentes")
+    }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+struct ScanTarget {
+    pane: PaneId,
+    master: Arc<std::fs::File>,
+    activity: crate::agents::Activity,
+}
+
+fn claude_sessions_dir() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".claude"))
+        .join("sessions")
+}
+
+fn scan(monitor: &Mutex<Monitor>, targets: Vec<ScanTarget>) -> Vec<(PaneId, PaneProcess)> {
+    use std::os::fd::AsRawFd;
+    let mut monitor = monitor.lock().unwrap();
+    let dir = claude_sessions_dir();
+    let now = now_ms();
+    let found: Vec<_> = targets
+        .into_iter()
+        .filter_map(|t| {
+            let pgid = process::foreground_group(t.master.as_raw_fd())?;
+            Some((t.pane, monitor.inspect(pgid, t.activity, &dir, now)))
+        })
+        .collect();
+    let alive: HashSet<i32> = found
+        .iter()
+        .filter_map(|(_, p)| p.agent.as_ref().map(|a| a.pid))
+        .collect();
+    monitor.retain(|pid| alive.contains(&pid));
+    found
+}
+
+/// Agentes disponibles en las carpetas habituales (las apps de macOS no
+/// heredan el PATH del shell).
+fn installed_agents() -> Vec<AgentKind> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    paths.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    paths.extend(
+        [
+            ".local/bin",
+            ".bun/bin",
+            ".cargo/bin",
+            ".npm-global/bin",
+            ".claude/local",
+        ]
+        .map(|p| home.join(p)),
+    );
+    AgentKind::ALL
+        .into_iter()
+        .filter(|k| paths.iter().any(|p| p.join(k.id_command()).is_file()))
+        .collect()
+}
