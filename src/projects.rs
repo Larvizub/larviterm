@@ -133,6 +133,16 @@ impl Projects {
     }
 }
 
+/// Orden en que se ven los espacios: primero los sueltos y después los de los
+/// proyectos, según la lista. Recibe el proyecto de cada espacio.
+pub fn sidebar_order(spaces: &[Option<&Path>], projects: &[Project]) -> Vec<usize> {
+    let loose = (0..spaces.len()).filter(|i| spaces[*i].is_none());
+    let owned = projects
+        .iter()
+        .filter_map(|p| spaces.iter().position(|s| *s == Some(&p.path)));
+    loose.chain(owned).collect()
+}
+
 /// Lo que se averigua mirando el disco.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Info {
@@ -178,6 +188,20 @@ fn branch(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spaces_follow_the_sidebar() {
+        let p = |s: &str| Project {
+            path: s.into(),
+            name: None,
+        };
+        let projects = [p("/a"), p("/b"), p("/c")];
+        let (a, c) = (Path::new("/a"), Path::new("/c"));
+        let spaces = [Some(c), None, Some(a), None];
+        assert_eq!(sidebar_order(&spaces, &projects), vec![1, 3, 2, 0]);
+        assert_eq!(sidebar_order(&[Some(c)], &projects), vec![0]);
+        assert!(sidebar_order(&[], &projects).is_empty());
+    }
 
     fn setup() -> (tempfile::TempDir, PathBuf, Projects) {
         let dir = tempfile::tempdir().unwrap();

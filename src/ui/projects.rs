@@ -1,15 +1,14 @@
 //! Sección «Proyectos» de la barra lateral.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, ExternalPaths, MouseButton, MouseDownEvent,
-    PathPromptOptions, Pixels, Point, Render, SharedString, Window, anchored, deferred, div,
-    prelude::*, px, relative,
+    AnyElement, ClickEvent, ClipboardItem, Context, ExternalPaths, FontWeight, MouseButton,
+    MouseDownEvent, PathPromptOptions, Pixels, Point, Render, SharedString, Window, anchored,
+    deferred, div, prelude::*, px, relative,
 };
 
-use super::components::{Ellipsis, agent_badge, dot, icon, icon_button, tip};
+use super::components::{Ellipsis, agent_badge, icon, icon_button, tip};
 use super::controls::{menu_item, menu_panel, menu_separator};
 use super::label::label;
 use super::palette::{Command, Entry, Palette};
@@ -67,39 +66,66 @@ impl Render for DraggedProject {
 impl Root {
     // --- Acciones -----------------------------------------------------------------
 
-    /// Abre una terminal en el proyecto. Devuelve el panel nuevo.
-    pub(super) fn open_project(
+    /// Va al espacio del proyecto, o lo crea si aún no está abierto.
+    pub(super) fn visit_project(
         &mut self,
         path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_menu = None;
+        match self.space_of(path) {
+            Some(i) => self.select_workspace(i, window, cx),
+            None => {
+                self.open_project(path, OpenIn::Tab, window, cx);
+            }
+        }
+    }
+
+    /// Abre una terminal en la carpeta. Si es de un proyecto, en su espacio.
+    /// Devuelve el panel nuevo.
+    pub(super) fn open_project(
+        &mut self,
+        folder: &Path,
         place: OpenIn,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PaneId> {
         self.project_menu = None;
-        if !path.is_dir() {
+        if !folder.is_dir() {
             self.show_toast(
-                format!("La carpeta «{}» ya no existe", folder_name(path)),
+                format!("La carpeta «{}» ya no existe", folder_name(folder)),
                 cx,
             );
             return None;
         }
-        let cwd = Some(path.to_path_buf());
+        let cwd = Some(folder.to_path_buf());
+        let owner = self
+            .projects
+            .owner(folder)
+            .map(|p| (p.path.clone(), p.label()));
+        let owned = owner.is_some();
+        if let Some((project, name)) = owner {
+            match self.space_of(&project) {
+                Some(i) => self.select_workspace(i, window, cx),
+                None => {
+                    self.new_workspace_in(name, Some(project), cwd, window, cx);
+                    return Some(self.active_pane());
+                }
+            }
+        }
         match place {
-            OpenIn::Tab => self.new_tab_in(cwd, window, cx),
             OpenIn::SplitRight => {
                 self.split_in(self.active_pane(), Axis::Horizontal, cwd, window, cx)?;
             }
             OpenIn::SplitDown => {
                 self.split_in(self.active_pane(), Axis::Vertical, cwd, window, cx)?;
             }
-            OpenIn::Workspace => {
-                let name = self
-                    .projects
-                    .get(path)
-                    .map(Project::label)
-                    .unwrap_or_else(|| folder_name(path));
-                self.new_workspace_in(name, cwd, window, cx);
+            // Un proyecto ya es su propio espacio.
+            OpenIn::Workspace if !owned => {
+                self.new_workspace_in(folder_name(folder), None, cwd, window, cx);
             }
+            OpenIn::Tab | OpenIn::Workspace => self.new_tab_in(cwd, window, cx),
         }
         Some(self.active_pane())
     }
@@ -124,17 +150,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         if let Some(path) = self.projects.list().get(index).map(|p| p.path.clone()) {
-            self.open_project(&path, OpenIn::Tab, window, cx);
-        }
-    }
-
-    /// Va a la terminal abierta del proyecto; si ya está en una, a la siguiente.
-    fn visit_project(&mut self, panes: &[PaneId], window: &mut Window, cx: &mut Context<Self>) {
-        self.project_menu = None;
-        let current = panes.iter().position(|p| *p == self.active_pane());
-        let next = current.map_or(0, |i| (i + 1) % panes.len().max(1));
-        if let Some(id) = panes.get(next) {
-            self.reveal(*id, window, cx);
+            self.visit_project(&path, window, cx);
         }
     }
 
@@ -189,6 +205,10 @@ impl Root {
             self.show_toast(format!("No se pudo guardar la lista: {e}"), cx);
         }
         self.project_info.remove(path);
+        // Sus pestañas siguen abiertas, en un espacio suelto.
+        if let Some(i) = self.space_of(path) {
+            self.workspaces[i].project = None;
+        }
         self.focus_active(window, cx);
     }
 
@@ -233,18 +253,6 @@ impl Root {
             .collect()
     }
 
-    /// Terminales abiertas de cada proyecto, según su carpeta actual.
-    fn panes_by_project(&self, cx: &gpui::App) -> HashMap<PathBuf, Vec<PaneId>> {
-        let mut out: HashMap<PathBuf, Vec<PaneId>> = HashMap::new();
-        for id in self.workspaces.iter().flat_map(|w| w.panes()) {
-            let cwd = self.pane(id).and_then(|v| v.read(cx).cwd());
-            if let Some(owner) = cwd.and_then(|c| self.projects.owner(&c)) {
-                out.entry(owner.path.clone()).or_default().push(id);
-            }
-        }
-        out
-    }
-
     // --- Dibujo -----------------------------------------------------------------------
 
     pub(super) fn render_projects(
@@ -252,16 +260,12 @@ impl Root {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let open = self.panes_by_project(cx);
         let rows: Vec<AnyElement> = self
             .projects
             .list()
             .iter()
             .enumerate()
-            .map(|(i, p)| {
-                let panes = open.get(&p.path).cloned().unwrap_or_default();
-                self.render_project(i, p, panes, theme, cx)
-            })
+            .map(|(i, p)| self.render_project(i, p, theme, cx))
             .collect();
         let empty = rows.is_empty();
         let suggestion = empty
@@ -278,7 +282,7 @@ impl Root {
             .flex_none()
             .gap(px(2.))
             .px(px(8.))
-            .max_h(relative(0.34))
+            .max_h(relative(0.4))
             .overflow_y_scroll()
             .rounded(px(8.))
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(tint))
@@ -332,11 +336,11 @@ impl Root {
             }))
     }
 
+    /// Fila de un proyecto: es también la de su espacio.
     fn render_project(
         &self,
         index: usize,
         project: &Project,
-        panes: Vec<PaneId>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -346,22 +350,34 @@ impl Root {
             exists: true,
             branch: None,
         });
+        let space = self.space_of(&path);
+        let open = space.is_some();
+        let active = space == Some(self.active) && self.overlay.is_none();
+        let tabs = space.map_or(0, |i| self.workspaces[i].tabs.len());
+        let panes = space
+            .map(|i| self.workspaces[i].panes())
+            .unwrap_or_default();
         let name = project.label();
         let renaming = self
             .rename
             .as_ref()
             .filter(|r| r.target == RenameTarget::Project(path.clone()));
-        let detail = match (&info.branch, info.exists) {
+        let mut detail = match (&info.branch, info.exists) {
             (_, false) => "la carpeta no existe".to_string(),
             (Some(b), _) => b.clone(),
             (None, _) => project.location(),
         };
+        if tabs > 1 {
+            detail = format!("{tabs} pestañas · {detail}");
+        }
         let mut kinds: Vec<AgentKind> = Vec::new();
+        let mut attention = false;
         for id in &panes {
-            let agent = self
-                .pane(*id)
-                .and_then(|v| v.read(cx).process.agent.clone());
-            if let Some(a) = agent
+            let Some(view) = self.pane(*id).map(|v| v.read(cx)) else {
+                continue;
+            };
+            attention |= view.attention;
+            if let Some(a) = &view.process.agent
                 && !kinds.contains(&a.kind)
             {
                 kinds.push(a.kind);
@@ -369,15 +385,13 @@ impl Root {
         }
         let hint: SharedString = format!("{}/{}", project.location(), folder_name(&path)).into();
         let group = format!("project-{index}");
-        let count = panes.len();
         let menu_open = self.project_menu.as_ref().is_some_and(|m| m.path == path);
         let tint = alpha(theme.accent, 0.14);
         let drag = DraggedProject {
             path: path.clone(),
             name: name.clone().into(),
         };
-        let (p_click, p_drop, p_menu, p_tab, p_split) =
-            (path.clone(), path.clone(), path.clone(), path.clone(), path);
+        let (p_click, p_drop, p_menu, p_tab) = (path.clone(), path.clone(), path.clone(), path);
 
         div()
             .id(("project", index))
@@ -391,12 +405,25 @@ impl Root {
             .px(px(8.))
             .rounded(px(8.))
             .cursor_pointer()
-            .when(menu_open, |d| d.bg(theme.wash(0.12)))
+            .when(active, |d| d.bg(theme.wash(0.14)))
+            .when(menu_open && !active, |d| d.bg(theme.wash(0.12)))
             .hover(|s| s.bg(theme.wash(0.1)))
             .when(!info.exists, |d| d.opacity(0.5))
             // Con un menú abierto, la ayuda emergente lo taparía.
             .when(self.project_menu.is_none(), |d| {
                 d.tooltip(move |_, cx| tip(hint.clone(), cx))
+            })
+            .when(active, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(-4.))
+                        .top(px(11.))
+                        .w(px(3.))
+                        .h(px(18.))
+                        .rounded_full()
+                        .bg(hex(theme.accent)),
+                )
             })
             .child(icon(
                 if info.branch.is_some() {
@@ -405,7 +432,7 @@ impl Root {
                     Icon::Folder
                 },
                 15.,
-                hex(if count > 0 { theme.accent } else { theme.muted }),
+                hex(if open { theme.accent } else { theme.faint }),
             ))
             .child(
                 div()
@@ -422,7 +449,12 @@ impl Root {
                         None => div()
                             .ellipsis()
                             .text_size(px(13.))
-                            .text_color(hex(if count > 0 { theme.text } else { theme.muted }))
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(hex(if open { theme.text } else { theme.muted }))
                             .child(label(name))
                             .into_any_element(),
                     })
@@ -434,75 +466,54 @@ impl Root {
                             .child(label(detail)),
                     ),
             )
+            .when(attention, |d| {
+                d.child(icon(Icon::Bell, 12., hex(theme.warning)))
+            })
             .children(
                 kinds
                     .into_iter()
-                    .take(2)
+                    .take(3)
                     .map(|k| agent_badge(k, px(18.), theme)),
             )
-            .when(count > 0, |d| {
-                let text: SharedString = if count == 1 {
-                    "1 terminal abierta · clic para ir".into()
-                } else {
-                    format!("{count} terminales abiertas · clic para ir").into()
-                };
-                d.child(
-                    div()
-                        .id(("project-open", index))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(5.))
-                        .h(px(20.))
-                        .px(px(7.))
-                        .rounded_full()
-                        .bg(theme.wash(0.1))
-                        .hover(|s| s.bg(theme.wash(0.2)))
-                        .text_size(px(10.))
-                        .text_color(hex(theme.muted))
-                        .tooltip(move |_, cx| tip(text.clone(), cx))
-                        .child(dot(hex(theme.accent), 5.))
-                        .child(count.to_string())
-                        .on_click(cx.listener(move |r, _, w, cx| {
-                            cx.stop_propagation();
-                            r.visit_project(&panes, w, cx);
-                        })),
-                )
-            })
-            .when(info.exists, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .invisible()
-                        .absolute()
-                        .right(px(if count > 0 { 48. } else { 6. }))
-                        .rounded(px(6.))
-                        .bg(hex(theme.raised))
-                        .group_hover(group, |s| s.visible())
-                        .child(
-                            icon_button(("project-tab", index), Icon::Plus, "Nueva pestaña", theme)
-                                .on_click(cx.listener(move |r, _, w, cx| {
-                                    cx.stop_propagation();
-                                    r.open_project(&p_tab, OpenIn::Tab, w, cx);
-                                })),
-                        )
-                        .child(
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .invisible()
+                    .absolute()
+                    .right(px(6.))
+                    .rounded(px(6.))
+                    .bg(hex(theme.raised))
+                    .group_hover(group, |s| s.visible())
+                    .when(info.exists, |d| {
+                        d.child(
                             icon_button(
-                                ("project-split", index),
-                                Icon::SplitRight,
-                                "Dividir a la derecha",
+                                ("project-tab", index),
+                                Icon::Plus,
+                                "Nueva pestaña en este proyecto",
                                 theme,
                             )
                             .on_click(cx.listener(
                                 move |r, _, w, cx| {
                                     cx.stop_propagation();
-                                    r.open_project(&p_split, OpenIn::SplitRight, w, cx);
+                                    r.open_project(&p_tab, OpenIn::Tab, w, cx);
                                 },
                             )),
-                        ),
-                )
-            })
+                        )
+                    })
+                    .children(space.map(|i| {
+                        icon_button(
+                            ("project-close", index),
+                            Icon::Close,
+                            "Cerrar sus pestañas",
+                            theme,
+                        )
+                        .on_click(cx.listener(move |r, _, w, cx| {
+                            cx.stop_propagation();
+                            r.close_workspace(i, w, cx);
+                        }))
+                    })),
+            )
             .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
             .drag_over::<DraggedProject>(move |s, _, _, _| s.bg(tint))
             .on_drop(cx.listener(move |r, d: &DraggedProject, w, cx| {
@@ -521,8 +532,13 @@ impl Root {
             )
             .on_click(cx.listener(move |r, e: &ClickEvent, w, cx| {
                 // GPUI también avisa aquí del clic derecho, que abre el menú.
-                if r.rename.is_none() && !e.is_right_click() {
-                    r.open_project(&p_click, OpenIn::Tab, w, cx);
+                if r.rename.is_some() || e.is_right_click() {
+                    return;
+                }
+                if e.click_count() == 2 {
+                    r.begin_project_rename(&p_click, w, cx);
+                } else {
+                    r.visit_project(&p_click, w, cx);
                 }
             }))
             .into_any_element()
@@ -537,7 +553,7 @@ impl Root {
         let theme = cx.theme().clone();
         let path = menu.path.clone();
         let exists = self.project_info.get(&path).is_none_or(|i| i.exists);
-        let panes = self.panes_by_project(cx).remove(&path).unwrap_or_default();
+        let space = self.space_of(&path);
         let agents: Vec<AgentKind> = self.installed_agents().iter().copied().take(4).collect();
 
         let open = |id: &'static str, text: &'static str, place: OpenIn, cx: &mut Context<Self>| {
@@ -548,22 +564,29 @@ impl Root {
                 }))
             })
         };
+        let visit = path.clone();
         let mut panel = menu_panel(&theme)
-            .child(open("p-tab", "Abrir en pestaña nueva", OpenIn::Tab, cx))
+            .child(
+                menu_item(
+                    "p-visit",
+                    if space.is_some() {
+                        "Ir al proyecto"
+                    } else {
+                        "Abrir proyecto"
+                    },
+                    exists || space.is_some(),
+                    &theme,
+                )
+                .on_click(cx.listener(move |r, _, w, cx| r.visit_project(&visit, w, cx))),
+            )
+            .child(open("p-tab", "Nueva pestaña", OpenIn::Tab, cx))
             .child(open(
                 "p-right",
                 "Dividir a la derecha",
                 OpenIn::SplitRight,
                 cx,
             ))
-            .child(open("p-down", "Dividir hacia abajo", OpenIn::SplitDown, cx))
-            .child(open("p-space", "Abrir como espacio", OpenIn::Workspace, cx));
-        if !panes.is_empty() {
-            panel = panel.child(
-                menu_item("p-visit", "Ir a la terminal abierta", true, &theme)
-                    .on_click(cx.listener(move |r, _, w, cx| r.visit_project(&panes, w, cx))),
-            );
-        }
+            .child(open("p-down", "Dividir hacia abajo", OpenIn::SplitDown, cx));
         if !agents.is_empty() {
             panel = panel.child(menu_separator(&theme));
             for kind in agents {
@@ -629,6 +652,14 @@ impl Root {
                     },
                 )),
             )
+            .children(space.map(|i| {
+                menu_item("p-close", "Cerrar sus pestañas", true, &theme).on_click(cx.listener(
+                    move |r, _, w, cx| {
+                        r.project_menu = None;
+                        r.close_workspace(i, w, cx);
+                    },
+                ))
+            }))
             .child(
                 menu_item("p-remove", "Quitar de la barra lateral", true, &theme)
                     .on_click(cx.listener(move |r, _, w, cx| r.remove_project(&remove, w, cx))),

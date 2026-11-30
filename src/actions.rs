@@ -31,6 +31,7 @@ actions!(
         AddProject,
         AddCurrentProject,
         OpenProject,
+        GroupTabs,
         NewTab,
         CloseTab,
         NextTab,

@@ -75,7 +75,9 @@ fn pane_label(v: &TerminalView) -> PaneLabel {
 impl Root {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
+        // Los de los proyectos se ven en su propia sección.
         let spaces: Vec<AnyElement> = (0..self.workspaces.len())
+            .filter(|i| self.workspaces[*i].project.is_none())
             .map(|i| self.render_workspace_row(i, &theme, cx))
             .collect();
         let agents = self.live_agents(cx);

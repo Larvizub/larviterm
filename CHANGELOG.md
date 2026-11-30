@@ -1,5 +1,13 @@
 # Registro de cambios
 
+## 0.6.0
+
+- Cada proyecto es su propio espacio, con sus pestañas y divisiones independientes. Un clic lleva a él y lo deja como estaba; si no está abierto, lo crea.
+- Las pestañas nuevas (⌘T) empiezan en la carpeta del proyecto, y las sesiones reanudadas se abren en el suyo.
+- «Repartir pestañas en sus proyectos» lleva las que tengas en espacios sueltos a su proyecto, sin cerrar nada.
+- «Espacios» muestra solo los sueltos. ⌘1–9 y ⇧⌘[ ] siguen el orden de la barra lateral.
+- Al cerrar un espacio se vuelve al último visitado.
+
 ## 0.5.0
 
 - Donde antes salía el precio ahora se ve el uso de tu plan: porcentaje de la sesión, cuánto falta para que se reinicie y el límite semanal. En la cabecera del panel, en la lista de agentes y en la tarjeta inferior.

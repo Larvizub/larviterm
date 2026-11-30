@@ -26,6 +26,9 @@ pub struct Session {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceState {
     pub name: String,
+    /// Carpeta del proyecto al que pertenece el espacio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<PathBuf>,
     pub tabs: Vec<TabState>,
     #[serde(default)]
     pub active: usize,
@@ -88,6 +91,7 @@ mod tests {
         let s = Session {
             workspaces: vec![WorkspaceState {
                 name: "Principal".into(),
+                project: Some(PathBuf::from("/p")),
                 tabs: vec![TabState {
                     root: Node::from_preset(Preset::Grid, &[1, 2, 3, 4]).unwrap(),
                     active: 3,
@@ -120,6 +124,7 @@ mod tests {
             workspaces: vec![
                 WorkspaceState {
                     name: "roto".into(),
+                    project: None,
                     tabs: vec![TabState {
                         root: Node::Split {
                             axis: Axis::Vertical,
@@ -133,6 +138,7 @@ mod tests {
                 },
                 WorkspaceState {
                     name: "bien".into(),
+                    project: None,
                     tabs: vec![TabState {
                         root: Node::leaf(5),
                         active: 77,

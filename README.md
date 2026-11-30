@@ -23,16 +23,19 @@ para distribuir la app hay que firmarla con un Developer ID y notarizarla.
 
 ## Qué hace
 
-**Espacios → pestañas → paneles.** La barra lateral lista los espacios; cada uno
-tiene pestañas, y cada pestaña se divide en paneles. Los divisores se arrastran
+**Espacios → pestañas → paneles.** La barra lateral lista los espacios sueltos y los
+proyectos; cada uno tiene sus pestañas, y cada pestaña se divide en paneles. Los divisores se arrastran
 (doble clic los iguala) y hay disposiciones listas: columnas, filas, cuadrícula
 2×2 y principal con pila. La sesión se restaura al abrir.
 
-**Proyectos.** Accesos directos a tus carpetas en la barra lateral, con su rama,
-sus terminales abiertas y sus agentes. Un clic abre una terminal ahí; la ficha
-con el número lleva a la que ya esté abierta. Con clic derecho se divide, se abre
-como espacio o con un agente. Se añaden con +, arrastrando desde Finder o con la
-carpeta actual, y se reordenan arrastrando. Quitar un acceso no toca la carpeta.
+**Proyectos.** Cada carpeta que añades es su propio espacio, con pestañas
+independientes. Un clic lleva a él tal como lo dejaste, o lo crea; ⌘T abre las
+pestañas en su carpeta. La fila muestra su rama, cuántas pestañas tiene y sus
+agentes. Con clic derecho se divide, se abre con un agente o se ven sus sesiones.
+Se añaden con +, arrastrando desde Finder o con la carpeta actual, y se reordenan
+arrastrando. «Repartir pestañas en sus proyectos» (⌘P) lleva a su sitio las que
+tengas en espacios sueltos. Quitar un proyecto no toca la carpeta ni cierra sus
+pestañas, que quedan en un espacio suelto.
 
 **Bloques de comandos.** Cada comando y su salida forman un bloque con su
 resultado y duración; los fallidos se marcan en rojo. Al pasar el ratón se puede
@@ -121,8 +124,8 @@ uso, sin escribir contraseñas en la app. Lo gestiona la herramienta oficial `gh
 | ⌘W | cerrar panel |
 | ⌘T / ⌘N | pestaña / espacio nuevo |
 | ⌘1 … ⌘9 | ir a un espacio |
-| ⌘O | buscar y abrir un proyecto |
-| ⌥⌘1 … ⌥⌘9 | abrir un proyecto |
+| ⌘O | buscar un proyecto |
+| ⌥⌘1 … ⌥⌘9 | ir a un proyecto |
 | ⌃⇥ | pestaña siguiente |
 | ⌘J | ir al agente que te espera |
 | ⌘U | estadísticas |

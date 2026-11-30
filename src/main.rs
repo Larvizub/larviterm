@@ -184,6 +184,7 @@ fn set_menus(cx: &mut App) {
                 MenuItem::action("Abrir proyecto…", OpenProject),
                 MenuItem::action("Añadir carpeta a proyectos…", AddProject),
                 MenuItem::action("Añadir la carpeta actual", AddCurrentProject),
+                MenuItem::action("Repartir pestañas en sus proyectos", GroupTabs),
                 MenuItem::separator(),
                 MenuItem::action("Renombrar espacio", RenameWorkspace),
                 MenuItem::separator(),
