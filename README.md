@@ -58,8 +58,7 @@ usadas, sesiones recientes y tiempo de trabajo dentro de Larviterm.
 | Codex | sí | `~/.codex/sessions` (costo solo si añades precios) | por actividad |
 | Los demás | sí | — | por actividad |
 
-**Uso del plan.** La cabecera de cada agente, la barra lateral y la tarjeta inferior
-muestran cuánto llevas de la sesión (unas 5 horas), cuánto falta para que se
+**Uso del plan.** La cabecera de cada agente y la tarjeta inferior muestran cuánto llevas de la sesión (unas 5 horas), cuánto falta para que se
 reinicie, el límite semanal y el contexto ocupado. Avisa en ámbar desde el 75 % y
 en rojo desde el 90 %.
 

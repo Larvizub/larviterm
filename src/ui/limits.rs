@@ -45,12 +45,6 @@ pub fn percent(used: f32) -> String {
     format!("{used:.0}%")
 }
 
-/// «1h 52m», o que ya se reinició.
-pub fn left(w: &Window, now: i64) -> String {
-    w.left_ms(now)
-        .map_or_else(|| "reiniciada".into(), format_span)
-}
-
 /// «19:00» hoy; «el jue 3 dic, 19:00» otro día.
 pub fn reset_time(w: &Window, now: i64) -> String {
     const DAYS: [&str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"];
@@ -153,7 +147,6 @@ mod tests {
         };
         let now_ms = now.timestamp_millis();
         let today = at(30, 19, 0);
-        assert_eq!(left(&today, now_ms), "1h 52m");
         assert_eq!(
             session_note(&today, now_ms),
             "Quedan 1h 52m · reinicia a las 19:00"
@@ -162,7 +155,7 @@ mod tests {
             week_note(&at(3, 19, 0), now_ms),
             "Reinicia el jue 3 dic, 19:00"
         );
-        assert_eq!(left(&at(30, 17, 0), now_ms), "reiniciada");
+        assert_eq!(week_note(&at(30, 17, 0), now_ms), "Se reinició");
         let l = Limits {
             session: Some(today),
             week: None,

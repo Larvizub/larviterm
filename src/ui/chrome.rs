@@ -12,8 +12,7 @@ use super::components::{
 use super::dashboard::sparkline;
 use super::label::label;
 use super::limits::{
-    context_text, left, level, meter, now_ms, percent, session_note, stale_note, tooltip_lines,
-    week_note,
+    context_text, level, meter, now_ms, percent, session_note, stale_note, tooltip_lines, week_note,
 };
 use super::workspace::{GAP, Overlay, RenameTarget, Root, Side};
 use crate::agents::{AgentKind, AgentState, LiveAgent};
@@ -314,8 +313,7 @@ impl Root {
         let usage = view.usage.clone();
         let attention = view.attention;
         let names = pane_label(view);
-        let now = now_ms();
-        let session = self.limits.of(a.kind).and_then(|l| l.session);
+        let has_plan = self.limits.of(a.kind).is_some();
         let context = self.context_of(&a);
         let detail = self.agent_tooltip(&a, usage.as_ref());
         Some(
@@ -368,30 +366,15 @@ impl Root {
                 .when(attention && a.state != AgentState::NeedsInput, |d| {
                     d.child(icon(Icon::Check, 12., hex(theme.good)))
                 })
-                // Uso de la sesión y lo que falta para que se reinicie.
-                .child(
+                // El uso del plan ya está en la tarjeta inferior; aquí solo va el de
+                // los agentes que no lo publican.
+                .children(usage.filter(|_| !has_plan).map(|u| {
                     div()
-                        .flex()
                         .flex_none()
-                        .flex_col()
-                        .items_end()
                         .text_size(px(11.))
-                        .map(|d| match (session, usage) {
-                            (Some(w), _) => {
-                                let used = w.used_now(now);
-                                d.text_color(hex(theme.faint))
-                                    .child(
-                                        div().text_color(level(used, theme)).child(percent(used)),
-                                    )
-                                    .child(left(&w, now))
-                            }
-                            (None, Some(u)) => d
-                                .text_color(hex(theme.muted))
-                                .child(format_tokens(u.tokens))
-                                .child(div().text_color(hex(theme.faint)).child("tokens")),
-                            (None, None) => d,
-                        }),
-                )
+                        .text_color(hex(theme.faint))
+                        .child(format!("{} tokens", format_tokens(u.tokens)))
+                }))
                 .on_click(cx.listener(move |r, _, w, cx| r.reveal(id, w, cx)))
                 .into_any_element(),
         )

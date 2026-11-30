@@ -1,5 +1,9 @@
 # Registro de cambios
 
+## 0.6.1
+
+- La lista de agentes ya no repite el uso de la sesión: está en la tarjeta inferior.
+
 ## 0.6.0
 
 - Cada proyecto es su propio espacio, con sus pestañas y divisiones independientes. Un clic lleva a él y lo deja como estaba; si no está abierto, lo crea.
