@@ -6,19 +6,25 @@ use gpui::{
 };
 
 use super::components::{
-    Ellipsis, agent_badge, dot, format_bytes, format_cost, format_span, format_tokens, icon,
-    icon_button, short_path, state_color, state_label, tip,
+    Ellipsis, agent_badge, dot, format_bytes, format_span, format_tokens, icon, icon_button,
+    short_path, state_color, state_label, tip,
 };
 use super::dashboard::sparkline;
 use super::label::label;
+use super::limits::{
+    context_text, left, level, meter, now_ms, percent, session_note, stale_note, tooltip_lines,
+    week_note,
+};
 use super::workspace::{GAP, Overlay, RenameTarget, Root, Side};
-use crate::agents::AgentState;
+use crate::agents::{AgentKind, AgentState, LiveAgent};
 use crate::assets::Icon;
 use crate::config::Settings;
 use crate::layout::{Axis, Divider, PaneId, Rect};
+use crate::limits::{ContextUse, Limits, Window as LimitWindow};
 use crate::platform;
 use crate::terminal::view::TerminalView;
 use crate::theme::{ActiveTheme, Theme, alpha, hex};
+use crate::usage::SessionUsage;
 
 const SIDEBAR_WIDTH: f32 = 248.0;
 const TOPBAR_HEIGHT: f32 = 42.0;
@@ -162,7 +168,7 @@ impl Root {
                         )
                     }),
             )
-            .child(self.render_today(&theme, cx))
+            .child(self.render_usage(&theme, cx))
     }
 
     fn render_workspace_row(
@@ -306,14 +312,10 @@ impl Root {
         let usage = view.usage.clone();
         let attention = view.attention;
         let names = pane_label(view);
-        let cost = usage.as_ref().map(|u| {
-            if u.priced && u.cost > 0.0 {
-                format_cost(u.cost)
-            } else {
-                format_tokens(u.tokens)
-            }
-        });
-        let detail = agent_tooltip(&a, usage.as_ref());
+        let now = now_ms();
+        let session = self.limits.of(a.kind).and_then(|l| l.session);
+        let context = self.context_of(&a);
+        let detail = self.agent_tooltip(&a, usage.as_ref());
         Some(
             div()
                 .id(("agent", id))
@@ -346,34 +348,159 @@ impl Root {
                                     names.title
                                 })),
                         )
-                        .child(state_label(a.state, self.tick, theme)),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(state_label(a.state, self.tick, theme))
+                                .children(context.map(|c| {
+                                    div()
+                                        .ellipsis()
+                                        .text_size(px(11.))
+                                        .text_color(hex(theme.faint))
+                                        .child(label(format!("ctx {}", percent(c.used))))
+                                })),
+                        ),
                 )
                 .when(attention && a.state != AgentState::NeedsInput, |d| {
                     d.child(icon(Icon::Check, 12., hex(theme.good)))
                 })
-                .children(cost.map(|c| {
+                // Uso de la sesión y lo que falta para que se reinicie.
+                .child(
                     div()
+                        .flex()
                         .flex_none()
+                        .flex_col()
+                        .items_end()
                         .text_size(px(11.))
-                        .text_color(hex(theme.muted))
-                        .child(c)
-                }))
+                        .map(|d| match (session, usage) {
+                            (Some(w), _) => {
+                                let used = w.used_now(now);
+                                d.text_color(hex(theme.faint))
+                                    .child(
+                                        div().text_color(level(used, theme)).child(percent(used)),
+                                    )
+                                    .child(left(&w, now))
+                            }
+                            (None, Some(u)) => d
+                                .text_color(hex(theme.muted))
+                                .child(format_tokens(u.tokens))
+                                .child(div().text_color(hex(theme.faint)).child("tokens")),
+                            (None, None) => d,
+                        }),
+                )
                 .on_click(cx.listener(move |r, _, w, cx| r.reveal(id, w, cx)))
                 .into_any_element(),
         )
     }
 
-    fn render_today(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Contexto ocupado por la conversación de un agente.
+    fn context_of(&self, a: &LiveAgent) -> Option<ContextUse> {
+        self.limits.contexts.get(a.session_id.as_ref()?).copied()
+    }
+
+    fn agent_tooltip(&self, a: &LiveAgent, usage: Option<&SessionUsage>) -> String {
+        let now = now_ms();
+        let mut lines = vec![format!(
+            "{} · abierto hace {}",
+            a.kind.label(),
+            format_span(now - a.started_ms)
+        )];
+        match (self.context_of(a), usage) {
+            (Some(c), _) => lines.push(context_text(&c)),
+            (None, Some(u)) => lines.push(format!("Contexto: {} tokens", format_tokens(u.context))),
+            (None, None) => {}
+        }
+        if let Some(l) = self.limits.of(a.kind) {
+            lines.extend(tooltip_lines(&l, now));
+        }
+        if let Some(u) = usage {
+            lines.push(format!(
+                "{} · {} tokens en {} respuestas{}",
+                u.model,
+                format_tokens(u.tokens),
+                u.responses,
+                if a.session_id.is_none() {
+                    " (aproximado por carpeta)"
+                } else {
+                    ""
+                }
+            ));
+        }
+        lines.push(format!(
+            "CPU {:.0}% · {}",
+            a.cpu_percent,
+            format_bytes(a.memory)
+        ));
+        lines.join("\n")
+    }
+
+    /// Tarjeta inferior: cuánto se ha usado del plan y cuándo se reinicia.
+    fn render_usage(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let usage = self.usage.read(cx);
         let report = usage.report.clone();
         let progress = usage.progress;
+        let tracking = usage.enabled();
         let open = self.stats_open();
+        let now = now_ms();
+        let plans: Vec<(AgentKind, Limits)> = [AgentKind::Claude, AgentKind::Codex]
+            .into_iter()
+            .filter_map(|k| Some((k, self.limits.of(k)?)))
+            .collect();
+        let several = plans.len() > 1;
+        // Hay un Claude abierto que todavía no ha publicado nada.
+        let waiting = plans.is_empty()
+            && Settings::get(cx).config.agents.plan_limits
+            && self.live_agents(cx).into_iter().any(|id| {
+                self.pane(id).is_some_and(|v| {
+                    let agent = &v.read(cx).process.agent;
+                    agent.as_ref().is_some_and(|a| a.kind == AgentKind::Claude)
+                })
+            });
+
+        let gauge = |title: String, w: &LimitWindow, note: String| {
+            let used = w.used_now(now);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .justify_between()
+                        .text_size(px(12.))
+                        .child(div().text_color(hex(theme.text)).child(title))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if used >= 75.0 {
+                                    level(used, theme)
+                                } else {
+                                    hex(theme.text)
+                                })
+                                .child(percent(used)),
+                        ),
+                )
+                .child(meter(used, theme))
+                .child(
+                    div()
+                        .ellipsis()
+                        .text_size(px(11.))
+                        .text_color(hex(theme.muted))
+                        .child(label(note)),
+                )
+        };
+        let small =
+            |text: String, color: u32| div().text_size(px(11.)).text_color(hex(color)).child(text);
+
         div()
-            .id("today")
+            .id("usage-card")
             .flex()
             .flex_col()
             .flex_none()
-            .gap(px(6.))
+            .gap(px(9.))
             .m(px(8.))
             .p(px(10.))
             .rounded(px(10.))
@@ -394,15 +521,49 @@ impl Root {
                     .justify_between()
                     .text_size(px(11.))
                     .text_color(hex(theme.muted))
-                    .child("Agentes hoy")
+                    .child(match plans.as_slice() {
+                        [(kind, _)] => format!("Uso de {}", kind.label()),
+                        _ => "Uso de agentes".into(),
+                    })
                     .child(icon(Icon::Chart, 13., hex(theme.muted))),
             )
+            .children(plans.iter().map(|(kind, l)| {
+                let name = |text: &str| {
+                    if several {
+                        format!("{text} · {}", kind.label())
+                    } else {
+                        text.to_string()
+                    }
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(9.))
+                    .children(
+                        l.session
+                            .as_ref()
+                            .map(|w| gauge(name("Sesión"), w, session_note(w, now))),
+                    )
+                    .children(
+                        l.week
+                            .as_ref()
+                            .map(|w| gauge(name("Semana"), w, week_note(w, now))),
+                    )
+                    .children(stale_note(l, now).map(|t| small(t, theme.faint)))
+            }))
+            .when(waiting, |d| {
+                d.child(small(
+                    "Tu límite aparece tras la próxima respuesta de un Claude que abras aquí."
+                        .into(),
+                    theme.faint,
+                ))
+            })
             .child(match (&report, progress) {
-                (_, Some(p)) => div()
-                    .text_size(px(12.))
-                    .text_color(hex(theme.muted))
-                    .child(format!("Indexando registros… {:.0}%", p * 100.0)),
-                (Some(r), None) => div()
+                (_, Some(p)) => small(
+                    format!("Indexando registros… {:.0}%", p * 100.0),
+                    theme.muted,
+                ),
+                (Some(r), None) if plans.is_empty() => div()
                     .flex()
                     .items_baseline()
                     .gap(px(6.))
@@ -411,21 +572,15 @@ impl Root {
                             .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hex(theme.text))
-                            .child(format_cost(r.today_cost)),
+                            .child(format_tokens(r.today_tokens)),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(hex(theme.muted))
-                            .child(format!("{} tokens", format_tokens(r.today_tokens))),
-                    ),
-                (None, None) => div().text_size(px(12.)).text_color(hex(theme.muted)).child(
-                    if usage.enabled() {
-                        "Leyendo registros…"
-                    } else {
-                        "Desactivado"
-                    },
+                    .child(small("tokens hoy".into(), theme.muted)),
+                (Some(r), None) => small(
+                    format!("{} tokens hoy", format_tokens(r.today_tokens)),
+                    theme.muted,
                 ),
+                (None, None) if tracking => small("Leyendo registros…".into(), theme.muted),
+                (None, None) => small("Estadísticas desactivadas".into(), theme.muted),
             })
             .children(report.map(|r| sparkline(&r.today_hours, theme)))
             .on_click(cx.listener(|r, _, w, cx| r.toggle_stats(w, cx)))
@@ -820,7 +975,17 @@ impl Root {
         let roomy = width > 420.0;
 
         let status = agent.as_ref().map(|a| {
-            let detail = agent_tooltip(a, usage.as_ref());
+            let detail = self.agent_tooltip(a, usage.as_ref());
+            let now = now_ms();
+            let session = self.limits.of(a.kind).and_then(|l| l.session);
+            let context = match (self.context_of(a), &usage) {
+                (Some(c), _) => Some(format!("ctx {}", percent(c.used))),
+                (None, Some(u)) => Some(format!("{} ctx", format_tokens(u.context))),
+                (None, None) => None,
+            };
+            let spent = usage
+                .as_ref()
+                .map(|u| format!("{} tokens", format_tokens(u.tokens)));
             div()
                 .id(("agent-status", id))
                 .flex()
@@ -830,19 +995,40 @@ impl Root {
                 .tooltip(move |_, cx| tip(detail.clone().into(), cx))
                 .child(state_label(a.state, self.tick, &theme))
                 .when(roomy, |d| {
-                    d.children(usage.as_ref().map(|u| {
+                    d.child(
                         div()
                             .flex()
-                            .gap(px(8.))
+                            .items_center()
+                            .gap(px(10.))
                             .text_size(px(11.))
                             .text_color(hex(theme.muted))
-                            .child(format!("{} ctx", format_tokens(u.context)))
-                            .child(if u.priced && u.cost > 0.0 {
-                                format_cost(u.cost)
-                            } else {
-                                format!("{} tokens", format_tokens(u.tokens))
-                            })
-                    }))
+                            .children(context)
+                            .map(|d| match session {
+                                Some(w) => {
+                                    let used = w.used_now(now);
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child("Sesión")
+                                            .child(div().w(px(34.)).child(meter(used, &theme)))
+                                            .child(
+                                                div()
+                                                    .text_color(level(used, &theme))
+                                                    .child(percent(used)),
+                                            ),
+                                    )
+                                    .child(
+                                        match w.left_ms(now) {
+                                            Some(ms) => format!("quedan {}", format_span(ms)),
+                                            None => "reiniciada".into(),
+                                        },
+                                    )
+                                }
+                                None => d.children(spent),
+                            }),
+                    )
                 })
         });
 
@@ -1099,31 +1285,6 @@ fn section(title: &'static str, theme: &Theme) -> Div {
         .font_weight(FontWeight::MEDIUM)
         .text_color(hex(theme.faint))
         .child(title)
-}
-
-fn agent_tooltip(
-    a: &crate::agents::LiveAgent,
-    usage: Option<&crate::usage::SessionUsage>,
-) -> String {
-    let age = chrono::Utc::now().timestamp_millis() - a.started_ms;
-    let mut parts = vec![
-        a.kind.label().to_string(),
-        format!("abierto hace {}", format_span(age)),
-        format!("CPU {:.0}%", a.cpu_percent),
-        format_bytes(a.memory),
-    ];
-    if let Some(u) = usage {
-        parts.push(u.model.clone());
-        parts.push(format!(
-            "{} tokens en {} respuestas",
-            format_tokens(u.tokens),
-            u.responses
-        ));
-        if a.session_id.is_none() {
-            parts.push("consumo aproximado por carpeta".into());
-        }
-    }
-    parts.join(" · ")
 }
 
 /// Zona de la barra superior que se comporta como una barra de título: arrastra

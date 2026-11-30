@@ -59,6 +59,8 @@ pub struct AgentsConfig {
     pub track_usage: bool,
     /// Mantener un índice local de las sesiones para buscarlas y reanudarlas.
     pub index_sessions: bool,
+    /// Conocer el uso del plan (sesión y semana) a través de Claude Code.
+    pub plan_limits: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -154,6 +156,7 @@ impl Default for AgentsConfig {
         Self {
             track_usage: true,
             index_sessions: true,
+            plan_limits: true,
         }
     }
 }
@@ -185,6 +188,7 @@ shell_integration = true
 
 [agents]
 track_usage = true      # leer los registros locales para las estadísticas
+plan_limits = true      # uso de tu plan; añade una línea de estado a los claude de Larviterm
 index_sessions = true   # índice local del historial de sesiones; false lo borra
 
 [git]
@@ -298,6 +302,8 @@ pub struct Settings {
     pub font_family: String,
     pub font_size: f32,
     pub shell_dir: Option<PathBuf>,
+    /// Ajustes con la línea de estado para los `claude` de los paneles.
+    pub claude_settings: Option<PathBuf>,
 }
 
 impl Global for Settings {}

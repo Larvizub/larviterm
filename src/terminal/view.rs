@@ -108,7 +108,21 @@ impl TerminalView {
             cursor_blink: t.cursor_blink,
             cursor: t.cursor.into(),
             shell_dir: settings.shell_dir.clone().filter(|_| t.shell_integration),
-            extra_env: vec![("LARVITERM_PANE".into(), id.to_string())],
+            extra_env: [("LARVITERM_PANE".to_string(), id.to_string())]
+                .into_iter()
+                .chain(
+                    settings
+                        .claude_settings
+                        .as_ref()
+                        .filter(|_| settings.config.agents.plan_limits)
+                        .map(|p| {
+                            (
+                                "LARVITERM_CLAUDE_SETTINGS".into(),
+                                p.to_string_lossy().into_owned(),
+                            )
+                        }),
+                )
+                .collect(),
         };
 
         let focus = cx.focus_handle();

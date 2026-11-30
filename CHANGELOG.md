@@ -1,5 +1,12 @@
 # Registro de cambios
 
+## 0.5.0
+
+- Donde antes salía el precio ahora se ve el uso de tu plan: porcentaje de la sesión, cuánto falta para que se reinicie y el límite semanal. En la cabecera del panel, en la lista de agentes y en la tarjeta inferior.
+- Contexto ocupado por cada conversación de Claude Code, también en el detalle del historial.
+- Los datos los publica Claude Code en su línea de estado (o Codex en sus registros): sin credenciales ni peticiones. Se desactiva en Configuración → Agentes.
+- El precio estimado sigue en las estadísticas (⌘U).
+
 ## 0.4.0
 
 - Historial de sesiones (⇧⌘H): panel a la derecha con tus sesiones de Claude Code, Codex y OpenCode, agrupadas por fecha.

@@ -55,6 +55,24 @@ usadas, sesiones recientes y tiempo de trabajo dentro de Larviterm.
 | Codex | sí | `~/.codex/sessions` (costo solo si añades precios) | por actividad |
 | Los demás | sí | — | por actividad |
 
+**Uso del plan.** La cabecera de cada agente, la barra lateral y la tarjeta inferior
+muestran cuánto llevas de la sesión (unas 5 horas), cuánto falta para que se
+reinicie, el límite semanal y el contexto ocupado. Avisa en ámbar desde el 75 % y
+en rojo desde el 90 %.
+
+| Agente | De dónde sale |
+|---|---|
+| Claude Code (Pro, Max, Ultra) | su línea de estado, tras cada respuesta |
+| Codex | los `rate_limits` de sus registros |
+| Los demás | no lo publican: se muestran los tokens |
+
+Para recibirlo, dentro de Larviterm (con zsh) `claude` se lanza con `--settings` y
+una línea de estado propia. No se toca `~/.claude`, y si ya tienes una línea de
+estado se sigue mostrando. No se añade en subcomandos, si pasas tu propio
+`--settings` o si el proyecto define la suya. El dato cubre toda tu cuenta, pero
+solo se refresca cuando responde un Claude abierto aquí. Se desactiva en
+Configuración → Agentes.
+
 **Sesiones (⇧⌘H).** El historial de tus conversaciones con Claude Code, Codex y
 OpenCode, con búsqueda en todo el texto (sin distinguir acentos ni mayúsculas) y
 filtros por agente y carpeta. ↑↓ y ↩ eligen y reanudan (⇧↩ divide); un clic
@@ -126,7 +144,8 @@ hechos desde la app conservan tus comentarios; ⇧⌘, lo recarga).
 
 Los datos viven en `~/Library/Application Support/Larviterm`: `usage.db` (índice
 de uso) y `sessions.db` (índice del historial), que se pueden borrar y se
-reconstruyen; `session.json`, `projects.json` y la integración de shell.
+reconstruyen; `limits/` (último uso publicado), `session.json`, `projects.json` y la
+integración de shell.
 
 ## Cómo se calculan las cifras
 
@@ -155,6 +174,7 @@ LARVITERM_SCRIPT=guion.txt cargo run --features automation   # guiones y captura
 ```
 src/layout.rs      árbol de paneles (lógica pura)
 src/projects.rs    accesos directos a carpetas
+src/limits.rs      uso del plan (sesión, semana y contexto)
 src/terminal/      PTY, emulador, bloques, teclado, ratón y dibujo
 src/agents/        detección por proceso (libproc, sysctl)
 src/usage/         índice SQLite, lectores, precios e informes

@@ -9,6 +9,7 @@ mod automation;
 mod config;
 mod git;
 mod layout;
+mod limits;
 mod platform;
 mod projects;
 mod session;
@@ -56,6 +57,8 @@ fn main() {
             font_family: Settings::resolve_font(&config.font.family, &fonts),
             font_size: config.font.size,
             shell_dir,
+            claude_settings: limits::install(&limits::dir(), limits::own_status_line().as_ref())
+                .ok(),
             config,
         });
 
@@ -133,6 +136,8 @@ fn clean_environment() {
         .filter(|k| {
             k == "CLAUDECODE"
                 || k.starts_with("CLAUDE_CODE_")
+                || k == "LARVITERM_PANE"
+                || k == "LARVITERM_CLAUDE_SETTINGS"
                 || k.starts_with("ITERM_")
                 || k.starts_with("KITTY_")
                 || k.starts_with("WARP_")

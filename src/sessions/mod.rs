@@ -37,8 +37,8 @@ pub struct Item {
     pub label: String,
     pub snippet: Vec<Span>,
     pub tokens: u64,
-    pub cost: f64,
-    pub priced: bool,
+    /// Tokens del último mensaje: lo que ocupa la conversación.
+    pub context: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -211,14 +211,13 @@ fn catalog(store: &Store, usage_db: &Path) -> Result<Vec<Item>> {
         .all()?
         .into_iter()
         .filter_map(|session| {
-            let (tokens, cost, priced) = usage.get(&session.key()).copied().unwrap_or_default();
+            let (tokens, context) = usage.get(&session.key()).copied().unwrap_or_default();
             Some(Item {
                 kind: AgentKind::from_id(&session.agent)?,
                 label: session.label(),
                 snippet: Vec::new(),
                 tokens,
-                cost,
-                priced,
+                context,
                 session: Arc::new(session),
             })
         })

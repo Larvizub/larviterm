@@ -359,9 +359,10 @@ impl Store {
         Ok(out)
     }
 
-    /// Tokens y costo por sesión, tomados del índice de uso si existe.
-    pub fn usage(&self, usage_db: &Path) -> HashMap<String, (u64, f64, bool)> {
-        let read = || -> Result<HashMap<String, (u64, f64, bool)>> {
+    /// Tokens consumidos y contexto del último mensaje de cada sesión, tomados
+    /// del índice de uso si existe.
+    pub fn usage(&self, usage_db: &Path) -> HashMap<String, (u64, u64)> {
+        let read = || -> Result<HashMap<String, (u64, u64)>> {
             if !usage_db.exists() {
                 return Ok(HashMap::new());
             }
@@ -374,15 +375,13 @@ impl Store {
             let mut stmt = conn.prepare(
                 "SELECT agent || ':' || session,
                         SUM(input+output+cache_read+cache_5m+cache_1h),
-                        COALESCE(SUM(cost),0), COUNT(cost)
+                        -- Con MAX, SQLite toma el resto de esa misma fila.
+                        input+cache_read+cache_5m+cache_1h,
+                        MAX(CASE WHEN side=0 THEN ts ELSE 0 END)
                  FROM events WHERE session<>'' GROUP BY agent, session",
             )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    (r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? > 0),
-                ))
-            })?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         };
         read().unwrap_or_default()

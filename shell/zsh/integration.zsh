@@ -7,6 +7,22 @@ typeset -g _larviterm_b=$'%{\e]133;B\a%}'
 
 autoload -Uz add-zsh-hook
 
+# Añade a `claude` la línea de estado con la que Larviterm conoce tus límites.
+# Solo en esta terminal y solo si nada más la define.
+_larviterm_hook_claude() {
+  [[ -r "$LARVITERM_CLAUDE_SETTINGS" ]] || return
+  (( $+commands[claude] && ! $+functions[claude] )) || return
+  functions[claude]='
+    local -a extra
+    # Sin argumentos, con opciones o con una petición: no en subcomandos.
+    if [[ -r "$LARVITERM_CLAUDE_SETTINGS" && ( $# -eq 0 || "$1" == -* || "$1" == *" "* ) ]] &&
+       (( ! ${@[(I)--settings*]} )) &&
+       ! command grep -qs "\"statusLine\"" .claude/settings.json .claude/settings.local.json; then
+      extra=(--settings "$LARVITERM_CLAUDE_SETTINGS")
+    fi
+    command claude "${extra[@]}" "$@"'
+}
+
 # Envuelve PS1. Devuelve 0 solo si tuvo que cambiarlo.
 _larviterm_wrap_prompt() {
   [[ "$PS1" == *$'\e]133;A'* ]] && return 1
@@ -22,6 +38,7 @@ _larviterm_precmd() {
     typeset -g _larviterm_zle=1
     autoload -Uz add-zle-hook-widget
     add-zle-hook-widget line-init _larviterm_line_init
+    _larviterm_hook_claude
   fi
   if (( _larviterm_running )); then
     builtin print -n "\e]133;D;${ret}\a"

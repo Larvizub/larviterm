@@ -8,6 +8,7 @@ pub mod edit;
 pub mod github_model;
 pub mod input;
 pub mod label;
+pub mod limits;
 pub mod palette;
 pub mod projects;
 pub mod repo_model;

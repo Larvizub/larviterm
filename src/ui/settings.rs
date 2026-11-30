@@ -504,6 +504,12 @@ impl SettingsView {
                 theme,
             ))
             .child(row(
+                "Mostrar el uso de tu plan",
+                "Añade una línea de estado a los claude que abras aquí para saber cuánto queda de la sesión y la semana. No toca tu configuración. Vale para paneles nuevos.",
+                self.switch("agents.plan_limits", c.agents.plan_limits, theme, cx),
+                theme,
+            ))
+            .child(row(
                 "Indexar el historial de sesiones",
                 "Guarda en esta Mac un índice privado de tus conversaciones para buscarlas. Al desactivarlo se borra.",
                 self.switch("agents.index_sessions", c.agents.index_sessions, theme, cx),

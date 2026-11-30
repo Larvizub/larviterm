@@ -26,6 +26,7 @@ use crate::assets::Icon;
 use crate::config::{self, Config, Settings};
 use crate::git::ops;
 use crate::layout::{Axis, Direction, Divider, Node, PaneId, Preset, Rect};
+use crate::limits::{self, Snapshot};
 use crate::platform;
 use crate::projects::{self, Projects};
 use crate::session::{Session, TabState, WorkspaceState};
@@ -39,6 +40,9 @@ pub const GAP: f32 = 6.0;
 const TICK: Duration = Duration::from_millis(150);
 const TICKS_PER_SCAN: usize = 7;
 const PROJECT_CHECK: Duration = Duration::from_secs(4);
+const LIMITS_CHECK: Duration = Duration::from_secs(3);
+/// Cada cuántas lecturas se miran los registros de Codex.
+const CODEX_EVERY: usize = 10;
 const PR_CHECK: Duration = Duration::from_secs(60);
 const AUTO_FETCH: Duration = Duration::from_secs(300);
 const MIN_SIDE_WIDTH: f32 = 300.0;
@@ -131,6 +135,9 @@ pub struct Root {
     /// Carpeta del panel activo y el repositorio que la contiene.
     repository: Option<(PathBuf, PathBuf)>,
     pub(super) usage: Entity<UsageModel>,
+    /// Uso del plan publicado por los agentes.
+    pub(super) limits: Snapshot,
+    limits_minute: i64,
     pub(super) palette: Option<(Entity<Palette>, Subscription)>,
     pub(super) rename: Option<Rename>,
     pub(super) area: Bounds<Pixels>,
@@ -198,6 +205,8 @@ impl Root {
             sidebar: session.sidebar.unwrap_or(true),
             overlay: None,
             usage: usage.clone(),
+            limits: Snapshot::default(),
+            limits_minute: 0,
             palette: None,
             rename: None,
             area: Bounds::default(),
@@ -276,6 +285,38 @@ impl Root {
         root._tasks.push(cx.spawn(async move |this, cx| {
             while this.update(cx, |r, cx| r.refresh_projects(cx)).is_ok() {
                 cx.background_executor().timer(PROJECT_CHECK).await;
+            }
+        }));
+
+        root._tasks.push(cx.spawn(async move |this, cx| {
+            let (dir, logs) = (limits::dir(), crate::usage::Sources::detect().codex);
+            let mut codex = None;
+            for round in 0.. {
+                let Ok(on) =
+                    this.read_with(cx, |_, cx| Settings::get(cx).config.agents.plan_limits)
+                else {
+                    break;
+                };
+                let (dir, logs) = (dir.clone(), logs.clone());
+                let found = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if !on {
+                            return Snapshot::default();
+                        }
+                        let mut s = limits::read(&dir);
+                        if usize::is_multiple_of(round, CODEX_EVERY) {
+                            codex = limits::read_codex(&logs);
+                        }
+                        s.codex = codex;
+                        s
+                    })
+                    .await;
+                codex = found.codex;
+                if this.update(cx, |r, cx| r.apply_limits(found, cx)).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(LIMITS_CHECK).await;
             }
         }));
 
@@ -1230,6 +1271,20 @@ impl Root {
         self.poll_repo(window_active, cx);
         self.poll_sessions(cx);
         if changed {
+            cx.notify();
+        }
+    }
+
+    fn apply_limits(&mut self, found: Snapshot, cx: &mut Context<Self>) {
+        // La cuenta atrás avanza por minutos.
+        let minute = now_ms() / 60_000;
+        let ticking = self.limits.claude.is_some() || self.limits.codex.is_some();
+        if found != self.limits || (ticking && minute != self.limits_minute) {
+            self.limits = found;
+            self.limits_minute = minute;
+            let contexts = self.limits.contexts.clone();
+            self.sessions
+                .update(cx, |s, cx| s.set_contexts(contexts, cx));
             cx.notify();
         }
     }

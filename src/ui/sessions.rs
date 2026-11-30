@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::components::{
-    Ellipsis, agent_badge, dot, format_cost, format_tokens, icon, icon_button, short_path,
+    Ellipsis, agent_badge, dot, format_span, format_tokens, icon, icon_button, short_path,
     state_color, tip,
 };
 use super::controls::{
@@ -21,11 +21,13 @@ use super::controls::{
 use super::diff_view::when;
 use super::input::{InputEvent, TextInput};
 use super::label::label;
+use super::limits::percent;
 use super::projects::OpenIn;
 use crate::agents::{AgentKind, AgentState};
 use crate::assets::Icon;
 use crate::config::{self, Settings};
 use crate::layout::PaneId;
+use crate::limits::ContextUse;
 use crate::sessions::store::Session;
 use crate::sessions::{self, Item, Query, Request, Service, Update};
 use crate::theme::{ActiveTheme, Theme, alpha, hex};
@@ -92,6 +94,7 @@ pub struct SessionsPanel {
     selected: Option<String>,
     expanded: Option<String>,
     live: Live,
+    contexts: HashMap<String, ContextUse>,
     menu: Option<Menu>,
     list: ListState,
     _updates: Task<()>,
@@ -148,6 +151,7 @@ impl SessionsPanel {
             selected: None,
             expanded: None,
             live: Live::new(),
+            contexts: HashMap::new(),
             menu: None,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             _updates,
@@ -196,6 +200,13 @@ impl SessionsPanel {
     pub fn set_live(&mut self, live: Live, cx: &mut Context<Self>) {
         if self.live != live {
             self.live = live;
+            cx.notify();
+        }
+    }
+
+    pub fn set_contexts(&mut self, contexts: HashMap<String, ContextUse>, cx: &mut Context<Self>) {
+        if self.contexts != contexts {
+            self.contexts = contexts;
             cx.notify();
         }
     }
@@ -771,9 +782,18 @@ impl SessionsPanel {
         if item.tokens > 0 {
             facts.push(format!("{} tokens", format_tokens(item.tokens)));
         }
-        if item.priced {
-            facts.push(format_cost(item.cost));
-        }
+        let context = match self.contexts.get(&s.id) {
+            Some(c) => Some(format!(
+                "Contexto {} · quedan {} tokens",
+                percent(c.used),
+                format_tokens(c.size.saturating_sub(c.tokens))
+            )),
+            None if item.context > 0 => Some(format!(
+                "Contexto de {} tokens",
+                format_tokens(item.context)
+            )),
+            None => None,
+        };
         let folder = home_path(&s.cwd);
         let hit = !item.snippet.is_empty();
 
@@ -798,6 +818,7 @@ impl SessionsPanel {
                     .text_color(hex(theme.muted))
                     .child(div().ellipsis().child(label(folder)))
                     .child(div().ellipsis().child(label(facts.join(" · "))))
+                    .children(context.map(|c| div().ellipsis().child(label(c))))
                     .child(
                         div()
                             .ellipsis()
@@ -1126,7 +1147,13 @@ fn span_text(start_ms: i64, end_ms: i64) -> String {
     let day = |t: DateTime<Local>| crate::usage::report::short_date(t.date_naive());
     let clock = |t: DateTime<Local>| t.format("%H:%M").to_string();
     if a.date_naive() == b.date_naive() {
-        format!("{} {} – {}", day(a), clock(a), clock(b))
+        format!(
+            "{} {} – {} ({})",
+            day(a),
+            clock(a),
+            clock(b),
+            format_span(end_ms - start_ms)
+        )
     } else {
         format!("{} – {}", day(a), day(b))
     }
