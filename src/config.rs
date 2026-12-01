@@ -193,7 +193,7 @@ index_sessions = true   # índice local del historial de sesiones; false lo borr
 
 [git]
 auto_fetch = false        # consultar el remoto cada 5 minutos
-ai_messages = true        # botón para redactar el mensaje con Claude Code
+ai_messages = true        # botón para redactar el mensaje con tu agente
 confirm_main_push = false # preguntar antes de subir a main o master
 
 # Precios por millón de tokens (USD) para modelos que la app no conozca:

@@ -581,11 +581,11 @@ impl SettingsView {
                 theme,
             ))
             .child(row(
-                "Redactar mensajes con Claude Code",
+                "Redactar mensajes con tu agente",
                 if message::is_available() {
-                    "Al pulsar «Redactar», el diff se envía a Claude con tu cuenta."
+                    "Al pulsar «Redactar», el diff se envía con tu cuenta al agente de la sesión. Si hay varios, eliges cuál."
                 } else {
-                    "Requiere tener Claude Code instalado."
+                    "Requiere tener instalado Claude Code, Codex u OpenCode."
                 },
                 self.switch("git.ai_messages", c.git.ai_messages, theme, cx),
                 theme,

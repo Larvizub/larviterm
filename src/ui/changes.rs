@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, PathBuilder,
@@ -10,9 +12,9 @@ use gpui::{
     uniform_list,
 };
 
-use super::components::{Ellipsis, icon, icon_button, short_path, tip};
+use super::components::{Ellipsis, agent_badge, icon, icon_button, short_path, tip};
 use super::controls::{
-    Kind, button, field, menu, menu_item, menu_separator, segment, segmented, toggle,
+    Kind, button, field, menu, menu_item, menu_row, menu_separator, segment, segmented, toggle,
 };
 use super::diff_view::{counts, when};
 use super::github_model::GithubModel;
@@ -20,14 +22,16 @@ use super::input::TextInput;
 use super::label::label;
 use super::repo_model::{RepoEvent, RepoModel};
 use super::text_area::{AreaEvent, TextArea};
+use crate::agents::AgentKind;
 use crate::assets::Icon;
 use crate::config::{self, Settings};
+use crate::git::GitError;
 use crate::git::diff::Source;
 use crate::git::github::{self, Auth, NewPullRequest, PullRequest};
 use crate::git::log::{Commit, Ref, Row};
+use crate::git::message::{self, Choice};
 use crate::git::ops::{self, PullMode};
 use crate::git::status::{Area, Entry, Operation, Primary, Status, primary};
-use crate::git::{GitError, message};
 use crate::platform;
 use crate::theme::{ActiveTheme, Theme, alpha, hex};
 
@@ -81,7 +85,15 @@ pub struct ChangesPanel {
     amend: bool,
     menu_open: bool,
     error_expanded: bool,
-    generating: bool,
+    /// Agente que está redactando el mensaje, y cómo interrumpirlo.
+    generating: Option<(AgentKind, Arc<AtomicBool>)>,
+    /// Agentes instalados que saben redactar.
+    writers: Vec<AgentKind>,
+    /// Agentes abiertos en la sesión, con el del panel activo primero.
+    live: Vec<AgentKind>,
+    /// El último elegido para redactar en cada repositorio.
+    chosen: HashMap<PathBuf, AgentKind>,
+    writers_open: bool,
     pr_form: Option<PrForm>,
     rows: Vec<ListRow>,
     rows_revision: Option<u64>,
@@ -129,7 +141,11 @@ impl ChangesPanel {
             amend: false,
             menu_open: false,
             error_expanded: false,
-            generating: false,
+            generating: None,
+            writers: Vec::new(),
+            live: Vec::new(),
+            chosen: HashMap::new(),
+            writers_open: false,
             pr_form: None,
             rows: Vec::new(),
             rows_revision: None,
@@ -137,7 +153,43 @@ impl ChangesPanel {
             history_scroll: UniformListScrollHandle::new(),
         };
         panel.switch_repo(cx);
+        panel.find_writers(cx);
         panel
+    }
+
+    /// Busca los agentes instalados sin hacer esperar a la interfaz.
+    fn find_writers(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async { message::available() })
+                .await;
+            let _ = this.update(cx, |p, cx| {
+                if p.writers != found {
+                    p.writers = found;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_live_agents(&mut self, live: Vec<AgentKind>, cx: &mut Context<Self>) {
+        if self.live == live {
+            return;
+        }
+        self.live = live;
+        // Puede ser uno instalado después de abrir la app.
+        let unknown = |a: &AgentKind| message::WRITERS.contains(a) && !self.writers.contains(a);
+        if self.live.iter().any(unknown) {
+            self.find_writers(cx);
+        }
+        cx.notify();
+    }
+
+    fn writer(&self) -> Choice {
+        let last = self.root.as_ref().and_then(|r| self.chosen.get(r).copied());
+        message::choose(&self.live, &self.writers, last)
     }
 
     /// Cada repositorio conserva su propio borrador.
@@ -165,6 +217,7 @@ impl ChangesPanel {
         self.root = next;
         self.amend = false;
         self.menu_open = false;
+        self.writers_open = false;
         self.pr_form = None;
         self.error_expanded = false;
         cx.notify();
@@ -452,23 +505,43 @@ impl ChangesPanel {
         cx.notify();
     }
 
-    fn generate(&mut self, cx: &mut Context<Self>) {
+    /// Redacta con el agente de la sesión, o deja elegir si hay varios.
+    fn draft_message(&mut self, cx: &mut Context<Self>) {
+        match self.writer() {
+            Choice::Use(agent) => self.generate(agent, cx),
+            Choice::Ask => {
+                self.writers_open = true;
+                cx.notify();
+            }
+            Choice::Nobody => {}
+        }
+    }
+
+    fn generate(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
+        self.writers_open = false;
         let Some(git) = self.repo.read(cx).git.clone() else {
             return;
         };
-        if self.generating {
+        if self.generating.is_some() {
             return;
         }
-        self.generating = true;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.generating = Some((agent, cancel.clone()));
         cx.notify();
         let root = git.root().to_path_buf();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { message::generate(&git, &config::data_dir()) })
+                .spawn({
+                    let cancel = cancel.clone();
+                    async move { message::generate(&git, agent, &config::data_dir(), &cancel) }
+                })
                 .await;
             let _ = this.update(cx, |p, cx| {
-                p.generating = false;
+                p.generating = None;
+                if cancel.load(Ordering::Relaxed) {
+                    return cx.notify();
+                }
                 match result {
                     // Si entretanto se cambió de repositorio, el texto no aplica.
                     Ok(text) if p.root.as_ref() == Some(&root) => {
@@ -899,8 +972,8 @@ impl ChangesPanel {
         let theme = cx.theme().clone();
         let busy = self.repo.read(cx).busy.is_some();
         let has_text = !self.message.read(cx).text().trim().is_empty();
-        let ai = Settings::get(cx).config.git.ai_messages && message::is_available();
-        let can_generate = ai && !s.is_clean() && !self.generating;
+        let ai = Settings::get(cx).config.git.ai_messages && !self.writers.is_empty();
+        let can_generate = ai && !s.is_clean() && self.generating.is_none();
         let action = if self.amend {
             Primary::Commit
         } else {
@@ -945,45 +1018,7 @@ impl ChangesPanel {
                         .line_height(px(17.))
                         .pb(px(if ai { 24. } else { 5. }))
                         .child(self.message.clone())
-                        .when(ai, |d| {
-                            d.child(
-                                div()
-                                    .id("generate")
-                                    .absolute()
-                                    .bottom(px(3.))
-                                    .right(px(4.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .h(px(20.))
-                                    .px(px(7.))
-                                    .rounded(px(5.))
-                                    .text_size(px(11.))
-                                    .text_color(hex(theme.muted))
-                                    .map(|d| {
-                                        if can_generate {
-                                            d.cursor_pointer()
-                                                .hover(|s| s.bg(hex(theme.hover)))
-                                                .on_click(cx.listener(|p, _, _, cx| p.generate(cx)))
-                                        } else {
-                                            d.opacity(0.5)
-                                        }
-                                    })
-                                    .tooltip(|_, cx| {
-                                        tip(
-                                            "Envía el diff a Claude Code para proponer un mensaje"
-                                                .into(),
-                                            cx,
-                                        )
-                                    })
-                                    .child(icon(Icon::Agent, 11., hex(theme.accent)))
-                                    .child(if self.generating {
-                                        "Redactando…"
-                                    } else {
-                                        "Redactar"
-                                    }),
-                            )
-                        }),
+                        .when(ai, |d| d.child(self.draft_button(can_generate, cx))),
                 )
             })
             .child(
@@ -1027,6 +1062,142 @@ impl ChangesPanel {
                         )))
                     }),
             )
+    }
+
+    /// «Redactar», con el agente que lo hará y, si hay más, la lista para cambiar.
+    fn draft_button(&self, enabled: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let working = self.generating.as_ref().map(|(agent, _)| *agent);
+        let agent = match (working, self.writer()) {
+            (Some(agent), _) | (None, Choice::Use(agent)) => Some(agent),
+            _ => None,
+        };
+        let hint: SharedString = match agent {
+            Some(a) => format!("Envía el diff a {} para proponer un mensaje", a.label()).into(),
+            None => "Hay varios agentes en la sesión: elige con cuál redactar".into(),
+        };
+        let part = |id: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .h(px(20.))
+                .rounded(px(5.))
+                .text_size(px(11.))
+                .text_color(hex(theme.muted))
+                .map(|d| {
+                    if enabled {
+                        d.cursor_pointer().hover(|s| s.bg(hex(theme.hover)))
+                    } else {
+                        d.opacity(0.5)
+                    }
+                })
+        };
+        div()
+            .absolute()
+            .bottom(px(3.))
+            .right(px(4.))
+            .flex()
+            .items_center()
+            .child(
+                part("generate")
+                    .px(px(7.))
+                    .when(enabled, |d| {
+                        d.on_click(cx.listener(|p, _, _, cx| p.draft_message(cx)))
+                    })
+                    // Con la lista abierta, la ayuda emergente la taparía.
+                    .when(!self.writers_open, |d| {
+                        d.tooltip(move |_, cx| tip(hint.clone(), cx))
+                    })
+                    .child(match agent {
+                        Some(a) => agent_badge(a, px(14.), &theme).into_any_element(),
+                        None => icon(Icon::Agent, 11., hex(theme.accent)).into_any_element(),
+                    })
+                    .child(match working {
+                        Some(a) => format!("Redactando con {}…", a.label()),
+                        None => "Redactar".into(),
+                    }),
+            )
+            .children(self.generating.clone().map(|(_, cancel)| {
+                icon_button("stop-draft", Icon::Close, "Cancelar", &theme)
+                    .size(px(20.))
+                    .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed))
+            }))
+            .when(self.writers.len() > 1 && working.is_none(), |d| {
+                d.child(
+                    part("writers")
+                        .px(px(4.))
+                        .child(icon(Icon::ChevronDown, 11., hex(theme.muted)))
+                        .when(enabled, |d| {
+                            d.on_click(cx.listener(|p, _, _, cx| {
+                                p.writers_open = !p.writers_open;
+                                cx.notify();
+                            }))
+                        }),
+                )
+            })
+            .when(self.writers_open && enabled, |d| {
+                d.child(gpui::deferred(self.writers_menu(agent, cx)))
+            })
+    }
+
+    /// Primero los agentes de la sesión y después los demás instalados.
+    fn writers_menu(
+        &self,
+        current: Option<AgentKind>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let (live, others): (Vec<AgentKind>, Vec<AgentKind>) = {
+            let mut all = self.writers.clone();
+            all.sort_by_key(|a| {
+                let at = self.live.iter().position(|l| l == a);
+                at.unwrap_or(usize::MAX)
+            });
+            all.into_iter().partition(|a| self.live.contains(a))
+        };
+        let split = !live.is_empty() && !others.is_empty();
+        let row = |agent: AgentKind, live: bool| {
+            menu_row(("writer", agent as usize), true, &theme)
+                .gap(px(8.))
+                .child(agent_badge(agent, px(16.), &theme))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(format!("Redactar con {}", agent.label())),
+                )
+                .when(live, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(hex(theme.faint))
+                            .child("en la sesión"),
+                    )
+                })
+                .when(current == Some(agent), |d| {
+                    d.child(icon(Icon::Check, 12., hex(theme.accent)))
+                })
+                .on_click(cx.listener(move |p, _, _, cx| {
+                    if let Some(root) = p.root.clone() {
+                        p.chosen.insert(root, agent);
+                    }
+                    p.generate(agent, cx);
+                }))
+        };
+        let live: Vec<_> = live.into_iter().map(|a| row(a, true)).collect();
+        let others: Vec<_> = others.into_iter().map(|a| row(a, false)).collect();
+        menu(&theme)
+            .top(px(24.))
+            .right_0()
+            .w(px(290.))
+            .on_mouse_down_out(cx.listener(|p, _, _, cx| {
+                p.writers_open = false;
+                cx.notify();
+            }))
+            .children(live)
+            .when(split, |d| d.child(menu_separator(&theme)))
+            .children(others)
     }
 
     fn more_menu(

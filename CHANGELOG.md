@@ -1,5 +1,13 @@
 # Registro de cambios
 
+## 0.10.0
+
+- «Redactar» usa el agente de la sesión (Claude Code, Codex u OpenCode) en lugar de siempre Claude Code. Si hay varios abiertos, eliges cuál y se recuerda en cada repositorio; la flecha del botón permite cambiarlo.
+- Corre en una llamada aparte, sin terminal, edición ni MCP: no toca la conversación abierta ni deja sesiones guardadas.
+- OpenCode redacta con el modelo de la última sesión del repositorio.
+- Se puede cancelar mientras redacta, y un proveedor propio de Codex que no responde falla enseguida en lugar de insistir.
+- Un agente que escribe mucho en su salida ya no puede dejar «Redactando…» esperando.
+
 ## 0.9.0
 
 - «Raíz» sustituye a la sección «Espacios»: una terminal convencional, en tu carpeta personal, siempre a mano en la barra lateral. Como cada proyecto ya es su espacio, no hace falta crear más.

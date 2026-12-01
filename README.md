@@ -8,7 +8,7 @@ trabajo divisibles y detección de agentes de IA con estadísticas de uso.
 De los agentes se guardan metadatos (tokens, modelo, proyecto, hora) y, si usas el
 historial de sesiones, un índice privado con el texto de tus conversaciones para
 poder buscarlas; se puede desactivar. Nada de eso sale de tu Mac. La app solo usa la
-red a través de `git` y `gh` (al subir, traer o consultar GitHub) y de `claude` si
+red a través de `git` y `gh` (al subir, traer o consultar GitHub) y de tu agente si
 pulsas «Redactar».
 
 ## Instalar
@@ -139,7 +139,9 @@ subagentes, y cada mensaje se indexa hasta 8 KB.
 - Historial con grafo, commits sin subir y acciones: revertir, cherry-pick, rama.
 - Ramas, conflictos, enmendar y forzar subida (siempre `--force-with-lease`).
 - Pull requests: crearlos y ver el estado de sus comprobaciones.
-- «Redactar» propone el mensaje con Claude Code a partir del diff.
+- «Redactar» propone el mensaje a partir del diff con el agente de la sesión: Claude
+  Code, Codex u OpenCode. Si hay varios abiertos eliges cuál, y se recuerda por
+  repositorio. Corre aparte, sin herramientas, así que no toca su conversación.
 
 Lo destructivo pide confirmación; los archivos sin seguimiento van a la papelera.
 Usa tu `git`, así que respeta tu configuración, tus hooks y tus claves SSH.

@@ -2093,6 +2093,41 @@ impl Root {
     fn follow_repo(&mut self, cx: &mut Context<Self>) {
         let dir = self.current_folder(cx);
         self.repo.update(cx, |r, cx| r.set_dir(dir, cx));
+        let agents = self.agents_here(cx);
+        self.changes
+            .update(cx, |c, cx| c.set_live_agents(agents, cx));
+    }
+
+    /// Agentes de la sesión del panel de cambios: los del proyecto y los que estén
+    /// en el repositorio, con el del panel activo primero.
+    fn agents_here(&self, cx: &App) -> Vec<AgentKind> {
+        if self.workspaces.is_empty() {
+            return Vec::new();
+        }
+        let active = self.active_pane();
+        let project = self.workspace().project.is_some();
+        let here = self.workspace().panes();
+        let repo = self.repo.read(cx).git.as_ref().map(|g| g.root());
+        let mut panes = self.live_agents(cx);
+        panes.sort_by_key(|id| *id != active);
+        let mut kinds = Vec::new();
+        for id in panes {
+            let Some(view) = self.pane(id).map(|v| v.read(cx)) else {
+                continue;
+            };
+            let Some(agent) = &view.process.agent else {
+                continue;
+            };
+            let inside = match (&agent.cwd, repo) {
+                (Some(cwd), Some(root)) => cwd.starts_with(root),
+                _ => false,
+            };
+            let counts = id == active || inside || (project && here.contains(&id));
+            if counts && !kinds.contains(&agent.kind) {
+                kinds.push(agent.kind);
+            }
+        }
+        kinds
     }
 
     fn poll_repo(&mut self, window_active: bool, cx: &mut Context<Self>) {
