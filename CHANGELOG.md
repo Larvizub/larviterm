@@ -1,5 +1,9 @@
 # Registro de cambios
 
+## 0.8.2
+
+- Los comandos de Node se separan en tres categorías: Node.js, npm y pnpm, cada una con los suyos (espacios de trabajo, publicación, caché y almacén, versiones…).
+
 ## 0.8.1
 
 - Comandos de Firebase: sesión, proyectos, emuladores, despliegues, vistas previas, Functions, Firestore, usuarios y más.

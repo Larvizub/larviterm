@@ -44,7 +44,7 @@ carga sola, sin tocar tu `.zshrc`) o fish 4+.
 
 **Comandos guardados.** El clic derecho en la terminal abre un menú con más de 200
 comandos de uso común por categorías (Git, archivos, procesos, red, SSH, Docker,
-Node, Firebase, Homebrew, macOS…) y los tuyos; ⌥⌘P los busca todos. Un clic lo escribe sin
+Node.js, npm, pnpm, Firebase, Homebrew, macOS…) y los tuyos; ⌥⌘P los busca todos. Un clic lo escribe sin
 ejecutarlo y ▶ (o ⌘ clic) lo ejecuta; con un programa en marcha nunca pulsa Enter.
 «Guardar este comando…» toma el del bloque bajo el ratón o la selección. En
 Configuración → Comandos se crean, editan, ocultan y personalizan; se guardan en
