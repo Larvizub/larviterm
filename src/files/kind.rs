@@ -99,7 +99,8 @@ fn by_name(name: &str) -> Option<(Icon, Tint)> {
         | "firestore.rules"
         | "firestore.indexes.json"
         | "storage.rules"
-        | "database.rules.json" => (Icon::Flame, Tint::Orange),
+        | "database.rules.json"
+        | "dataconnect.yaml" => (Icon::Flame, Tint::Orange),
         ".gitignore" | ".gitattributes" | ".gitmodules" | ".gitkeep" | ".mailmap" => {
             (Icon::Branch, Tint::Orange)
         }

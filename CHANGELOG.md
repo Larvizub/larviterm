@@ -1,5 +1,9 @@
 # Registro de cambios
 
+## 0.8.3
+
+- Comandos de Firebase Data Connect: emulador, compilar, generar SDK, ejecutar operaciones, Cloud SQL (diferencias, migración, consola, permisos) y despliegues.
+
 ## 0.8.2
 
 - Los comandos de Node se separan en tres categorías: Node.js, npm y pnpm, cada una con los suyos (espacios de trabajo, publicación, caché y almacén, versiones…).

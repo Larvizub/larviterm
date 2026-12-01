@@ -475,6 +475,7 @@ pub static CATEGORIES: &[Category] = &[
             ("Configurar Hosting", "firebase init hosting"),
             ("Configurar Functions", "firebase init functions"),
             ("Configurar Firestore", "firebase init firestore"),
+            ("Configurar Data Connect", "firebase init dataconnect"),
             ("Configurar emuladores", "firebase init emulators"),
             ("Emuladores: arrancar", "firebase emulators:start"),
             (
@@ -524,6 +525,22 @@ pub static CATEGORIES: &[Category] = &[
                 "firebase deploy --only database",
             ),
             (
+                "Desplegar Data Connect",
+                "firebase deploy --only dataconnect",
+            ),
+            (
+                "Desplegar un servicio de Data Connect",
+                "firebase deploy --only dataconnect:{{servicio}}",
+            ),
+            (
+                "Desplegar el esquema de Data Connect",
+                "firebase deploy --only dataconnect:{{servicio}}:schema",
+            ),
+            (
+                "Desplegar un conector de Data Connect",
+                "firebase deploy --only dataconnect:{{servicio}}:{{conector}}",
+            ),
+            (
                 "Vista previa: publicar",
                 "firebase hosting:channel:deploy {{canal=prueba}} --expires {{caducidad=7d}}",
             ),
@@ -563,6 +580,70 @@ pub static CATEGORIES: &[Category] = &[
             (
                 "Realtime Database: instancias",
                 "firebase database:instances:list",
+            ),
+            (
+                "Data Connect: emulador",
+                "firebase emulators:start --only dataconnect",
+            ),
+            (
+                "Data Connect: emulador con autenticación",
+                "firebase emulators:start --only auth,dataconnect",
+            ),
+            (
+                "Data Connect: compilar esquema y conectores",
+                "firebase dataconnect:compile",
+            ),
+            (
+                "Data Connect: generar los SDK",
+                "firebase dataconnect:sdk:generate",
+            ),
+            (
+                "Data Connect: generar los SDK al cambiar",
+                "firebase dataconnect:sdk:generate --watch",
+            ),
+            (
+                "Data Connect: configurar el SDK en la app",
+                "firebase init dataconnect:sdk",
+            ),
+            (
+                "Data Connect: crear un resolver",
+                "firebase init dataconnect:resolver",
+            ),
+            (
+                "Data Connect: servicios desplegados",
+                "firebase dataconnect:services:list",
+            ),
+            (
+                "Data Connect: ejecutar una operación",
+                "firebase dataconnect:execute {{archivo}} {{operación}}",
+            ),
+            (
+                "Data Connect: ejecutar con variables",
+                "firebase dataconnect:execute {{archivo}} {{operación}} --variables '{{variables en JSON}}'",
+            ),
+            (
+                "Data Connect: ejecutar en el emulador",
+                "FIREBASE_DATA_CONNECT_EMULATOR_HOST={{host=127.0.0.1:9399}} firebase dataconnect:execute {{archivo}} {{operación}}",
+            ),
+            (
+                "Data Connect: diferencias con Cloud SQL",
+                "firebase dataconnect:sql:diff",
+            ),
+            (
+                "Data Connect: migrar Cloud SQL al esquema",
+                "firebase dataconnect:sql:migrate",
+            ),
+            (
+                "Data Connect: preparar Cloud SQL",
+                "firebase dataconnect:sql:setup",
+            ),
+            (
+                "Data Connect: consola SQL",
+                "firebase dataconnect:sql:shell",
+            ),
+            (
+                "Data Connect: dar acceso a la base",
+                "firebase dataconnect:sql:grant --role {{rol=reader}} --email {{correo}}",
             ),
             (
                 "Usuarios: exportar",
