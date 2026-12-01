@@ -909,7 +909,7 @@ impl SettingsView {
     }
 
     fn shortcuts(&self, theme: &Theme) -> Div {
-        let groups: [(&str, &[(&str, &str)]); 4] = [
+        let groups: [(&str, &[(&str, &str)]); 5] = [
             (
                 "Paneles y espacios",
                 &[
@@ -936,6 +936,21 @@ impl SettingsView {
                     ("cmd-down", "Bloque siguiente"),
                     ("cmd-r", "Historial de comandos"),
                     ("cmd-p", "Paleta de comandos"),
+                ],
+            ),
+            (
+                "Archivos y editor",
+                &[
+                    ("cmd-shift-e", "Panel de archivos"),
+                    ("shift-enter", "Abrir a la derecha (en la búsqueda)"),
+                    ("cmd-s", "Guardar"),
+                    ("cmd-f", "Buscar y reemplazar"),
+                    ("ctrl-g", "Ir a una línea"),
+                    ("cmd-/", "Comentar o descomentar"),
+                    ("alt-up", "Mover la línea (↑ ↓)"),
+                    ("alt-shift-down", "Duplicar la línea"),
+                    ("cmd-shift-k", "Borrar la línea"),
+                    ("cmd-l", "Elegir la línea"),
                 ],
             ),
             (

@@ -5,6 +5,8 @@ pub mod controls;
 pub mod dashboard;
 pub mod diff_view;
 pub mod edit;
+pub mod editor;
+pub mod files;
 pub mod github_model;
 pub mod input;
 pub mod label;

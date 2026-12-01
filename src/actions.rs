@@ -61,6 +61,8 @@ actions!(
         ToggleStats,
         ToggleChanges,
         ToggleSessions,
+        ToggleFiles,
+        SaveFile,
         GithubAccount,
         TogglePalette,
         CommandHistory,
@@ -83,6 +85,7 @@ pub struct SelectProject(pub usize);
 
 pub fn bind(cx: &mut App) {
     const T: Option<&str> = Some("Terminal");
+    const E: Option<&str> = Some("Editor");
     let mut keys = vec![
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
@@ -137,6 +140,13 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-u", ToggleStats, None),
         KeyBinding::new("cmd-shift-g", ToggleChanges, None),
         KeyBinding::new("cmd-shift-h", ToggleSessions, None),
+        KeyBinding::new("cmd-shift-e", ToggleFiles, None),
+        // Editor
+        KeyBinding::new("cmd-s", SaveFile, None),
+        KeyBinding::new("cmd-c", Copy, E),
+        KeyBinding::new("cmd-v", Paste, E),
+        KeyBinding::new("cmd-a", SelectAll, E),
+        KeyBinding::new("cmd-f", Find, E),
         KeyBinding::new("cmd-p", TogglePalette, None),
         KeyBinding::new("cmd-shift-p", TogglePalette, None),
         KeyBinding::new("cmd-r", CommandHistory, None),

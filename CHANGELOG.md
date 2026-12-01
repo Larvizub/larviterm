@@ -1,5 +1,13 @@
 # Registro de cambios
 
+## 0.7.0
+
+- Panel de archivos (⇧⌘E): el árbol del proyecto a la derecha, con iconos por tipo de archivo, marcas de git y búsqueda en todo el proyecto.
+- Editor integrado: un clic abre el archivo en una pestaña, con resaltado de sintaxis, sangrado y pares automáticos, deshacer, buscar y reemplazar, comentar, mover y duplicar líneas.
+- Los archivos conviven con las terminales: se dividen, se restauran al abrir y se recargan solos cuando un agente los cambia. Si hay cambios sin guardar, pregunta antes de perder nada.
+- Crear, renombrar y mover a la papelera desde el panel; abrir en Neovim si está instalado.
+- El panel de cambios muestra los mismos iconos y puede abrir cada archivo en el editor.
+
 ## 0.6.1
 
 - La lista de agentes ya no repite el uso de la sesión: está en la tarjeta inferior.

@@ -10,6 +10,7 @@ use super::components::{
     short_path, state_color, state_label, tip,
 };
 use super::dashboard::sparkline;
+use super::editor::EditorView;
 use super::label::label;
 use super::limits::{
     context_text, level, meter, now_ms, percent, session_note, stale_note, tooltip_lines, week_note,
@@ -197,8 +198,7 @@ impl Root {
             .as_ref()
             .filter(|r| r.target == RenameTarget::Workspace(ws.id));
         let place = self
-            .pane(ws.tab().active)
-            .map(|v| pane_label(v.read(cx)))
+            .label_of(ws.tab().active, cx)
             .map(|l| {
                 if l.detail.is_empty() {
                     l.title
@@ -378,6 +378,30 @@ impl Root {
                 .on_click(cx.listener(move |r, _, w, cx| r.reveal(id, w, cx)))
                 .into_any_element(),
         )
+    }
+
+    /// Título y detalle de un panel, sea terminal o editor.
+    fn label_of(&self, id: PaneId, cx: &gpui::App) -> Option<PaneLabel> {
+        if let Some(v) = self.pane(id) {
+            return Some(pane_label(v.read(cx)));
+        }
+        let e = self.editor(id)?.read(cx);
+        let folder = e.path().parent().unwrap_or(e.path());
+        let root = self
+            .projects
+            .owner(folder)
+            .map(|p| p.path.clone())
+            .or_else(|| crate::projects::repository(folder));
+        // Relativa al proyecto, que ya se sabe cuál es.
+        let detail = match root.and_then(|r| folder.strip_prefix(r).ok().map(|p| p.to_path_buf())) {
+            Some(rest) if rest.as_os_str().is_empty() => String::new(),
+            Some(rest) => rest.display().to_string(),
+            None => short_path(&folder.to_string_lossy()),
+        };
+        Some(PaneLabel {
+            title: e.name(),
+            detail,
+        })
     }
 
     /// Contexto ocupado por la conversación de un agente.
@@ -582,8 +606,18 @@ impl Root {
             .enumerate()
             .map(|(i, tab)| {
                 let selected = i == ws.active && self.overlay.is_none();
-                let view = self.pane(tab.active).map(|v| v.read(cx));
-                let name = view.map(pane_label).map(|l| l.title).unwrap_or_default();
+                let name = self
+                    .label_of(tab.active, cx)
+                    .map(|l| l.title)
+                    .unwrap_or_default();
+                let editor = self.editor(tab.active).map(|e| e.read(cx));
+                let file = editor.map(file_glyph);
+                let preview = editor.is_some_and(|e| e.preview);
+                let unsaved = tab
+                    .root
+                    .panes()
+                    .into_iter()
+                    .any(|p| self.editor(p).is_some_and(|e| e.read(cx).is_dirty()));
                 let agent = tab
                     .root
                     .panes()
@@ -628,9 +662,22 @@ impl Root {
                             7.,
                         )
                         .into_any_element(),
-                        None => icon(Icon::Terminal, 13., hex(theme.faint)).into_any_element(),
+                        None => match file {
+                            Some((image, tint)) => icon(image, 14., tint.color(&theme)),
+                            None => icon(Icon::Terminal, 13., hex(theme.faint)),
+                        }
+                        .into_any_element(),
                     })
-                    .child(div().flex_1().min_w_0().ellipsis().child(label(name)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .ellipsis()
+                            // En cursiva: la sustituirá el próximo archivo.
+                            .when(preview, |d| d.italic())
+                            .child(label(name)),
+                    )
+                    .when(unsaved, |d| d.child(dot(hex(theme.accent), 6.)))
                     .child(
                         icon_button(("close-tab", id), Icon::Close, "Cerrar pestaña ⇧⌘W", &theme)
                             .size(px(20.))
@@ -739,6 +786,11 @@ impl Root {
                 .on_click(cx.listener(|r, _, w, cx| r.toggle_stats(w, cx))),
             )
             .child(
+                icon_button("top-files", Icon::Files, "Archivos ⇧⌘E", &theme)
+                    .when(self.side == Some(Side::Files), |d| d.bg(theme.wash(0.12)))
+                    .on_click(cx.listener(|r, _, w, cx| r.toggle_side(Side::Files, w, cx))),
+            )
+            .child(
                 icon_button(
                     "top-sessions",
                     Icon::History,
@@ -773,6 +825,7 @@ impl Root {
             .h_full()
             .pl(px(GAP))
             .child(match side {
+                Side::Files => self.files.clone().into_any_element(),
                 Side::Changes => self.changes.clone().into_any_element(),
                 Side::Sessions => self.sessions.clone().into_any_element(),
             })
@@ -904,10 +957,13 @@ impl Root {
         zoomed: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let entity = self.pane(id)?.clone();
         let theme = cx.theme().clone();
         let active = id == self.active_pane();
-        let attention = entity.read(cx).attention;
+        let (content, attention) = match (self.pane(id), self.editor(id)) {
+            (Some(v), _) => (v.clone().into_any_element(), v.read(cx).attention),
+            (None, Some(e)) => (e.clone().into_any_element(), false),
+            (None, None) => return None,
+        };
         let border = if attention && !active {
             alpha(theme.warning, 0.8)
         } else if active && many {
@@ -930,7 +986,7 @@ impl Root {
                 .border_color(border)
                 .overflow_hidden()
                 .child(self.render_pane_header(id, rect.w, active, many, zoomed, cx)?)
-                .child(div().flex_1().min_h_0().child(entity))
+                .child(div().flex_1().min_h_0().child(content))
                 // Los paneles sin foco se atenúan ligeramente.
                 .when(many && !active, |d| {
                     d.child(div().absolute().inset_0().bg(alpha(
@@ -952,10 +1008,15 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = cx.theme().clone();
-        let view = self.pane(id)?.read(cx);
-        let names = pane_label(view);
-        let agent = view.process.agent.clone();
-        let usage = view.usage.clone();
+        let names = self.label_of(id, cx)?;
+        let (agent, usage) = match self.pane(id) {
+            Some(v) => {
+                let v = v.read(cx);
+                (v.process.agent.clone(), v.usage.clone())
+            }
+            None => (None, None),
+        };
+        let file = self.editor(id).map(|e| file_glyph(e.read(cx)));
         let group = format!("pane-{id}");
         let roomy = width > 420.0;
 
@@ -1033,9 +1094,12 @@ impl Root {
                 .border_color(hex(theme.border))
                 .text_size(px(12.))
                 .text_color(hex(if active { theme.text } else { theme.muted }))
-                .child(match &agent {
-                    Some(a) => agent_badge(a.kind, px(18.), &theme).into_any_element(),
-                    None => icon(Icon::Terminal, 13., hex(theme.faint)).into_any_element(),
+                .child(match (&agent, file) {
+                    (Some(a), _) => agent_badge(a.kind, px(18.), &theme).into_any_element(),
+                    (None, Some((image, tint))) => {
+                        icon(image, 15., tint.color(&theme)).into_any_element()
+                    }
+                    (None, None) => icon(Icon::Terminal, 13., hex(theme.faint)).into_any_element(),
                 })
                 .child(
                     div()
@@ -1270,6 +1334,10 @@ fn section(title: &'static str, theme: &Theme) -> Div {
         .font_weight(FontWeight::MEDIUM)
         .text_color(hex(theme.faint))
         .child(title)
+}
+
+fn file_glyph(e: &EditorView) -> (Icon, crate::files::kind::Tint) {
+    super::files::glyph(&e.name(), false, false)
 }
 
 /// Zona de la barra superior que se comporta como una barra de título: arrastra

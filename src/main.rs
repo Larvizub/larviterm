@@ -7,6 +7,8 @@ mod assets;
 #[cfg(feature = "automation")]
 mod automation;
 mod config;
+mod editor;
+mod files;
 mod git;
 mod layout;
 mod limits;
@@ -181,6 +183,8 @@ fn set_menus(cx: &mut App) {
                 MenuItem::action("Nuevo espacio", NewWorkspace),
                 MenuItem::action("Nueva pestaña", NewTab),
                 MenuItem::separator(),
+                MenuItem::action("Guardar archivo", SaveFile),
+                MenuItem::separator(),
                 MenuItem::action("Abrir proyecto…", OpenProject),
                 MenuItem::action("Añadir carpeta a proyectos…", AddProject),
                 MenuItem::action("Añadir la carpeta actual", AddCurrentProject),
@@ -238,6 +242,7 @@ fn set_menus(cx: &mut App) {
                 MenuItem::action("Paleta de comandos", TogglePalette),
                 MenuItem::action("Historial de comandos", CommandHistory),
                 MenuItem::action("Barra lateral", ToggleSidebar),
+                MenuItem::action("Archivos", ToggleFiles),
                 MenuItem::action("Panel de cambios", ToggleChanges),
                 MenuItem::separator(),
                 MenuItem::action("Aumentar letra", IncreaseFont),

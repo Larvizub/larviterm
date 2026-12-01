@@ -13,6 +13,8 @@ use gpui::{
 use super::changes::{ChangesEvent, ChangesPanel};
 use super::dashboard::{Dashboard, DashboardEvent, UsageEvent, UsageModel};
 use super::diff_view::{DiffEvent, DiffView};
+use super::editor::{EditorEvent, EditorView};
+use super::files::{FilesEvent, FilesPanel, OpenHow};
 use super::github_model::{GithubEvent, GithubModel};
 use super::input::{InputEvent, TextInput};
 use super::palette::{Command, Entry, Palette, PaletteEvent};
@@ -78,6 +80,11 @@ struct PaneEntry {
     _subscription: Subscription,
 }
 
+struct EditorEntry {
+    view: Entity<EditorView>,
+    _subscription: Subscription,
+}
+
 pub struct Drag {
     pub divider: Divider,
     last: f32,
@@ -97,6 +104,7 @@ pub struct Rename {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
+    Files,
     Changes,
     Sessions,
 }
@@ -116,6 +124,9 @@ pub struct Root {
     /// Espacios visitados, el último al final: al cerrar uno se vuelve al anterior.
     visited: Vec<u64>,
     panes: HashMap<PaneId, PaneEntry>,
+    /// Paneles que editan un archivo en lugar de una terminal.
+    editors: HashMap<PaneId, EditorEntry>,
+    pub(super) files: Entity<FilesPanel>,
     next_id: u64,
     pub(super) sidebar: bool,
     pub(super) overlay: Option<(Overlay, Subscription)>,
@@ -180,6 +191,7 @@ impl Root {
         let repo = cx.new(|_| RepoModel::new());
         let changes = cx.new(|cx| ChangesPanel::new(repo.clone(), github.clone(), cx));
         let sessions = cx.new(SessionsPanel::new);
+        let files = cx.new(FilesPanel::new);
         let (projects, projects_notice) = Projects::load(config::data_dir().join("projects.json"));
         let mut root = Self {
             focus: cx.focus_handle(),
@@ -194,7 +206,7 @@ impl Root {
             side: match (session.changes_open, session.sessions_open) {
                 (true, _) => Some(Side::Changes),
                 (_, true) => Some(Side::Sessions),
-                _ => None,
+                _ => session.files_open.then_some(Side::Files),
             },
             side_width: session.changes_width.unwrap_or(380.0),
             resizing_side: false,
@@ -206,6 +218,8 @@ impl Root {
             active: 0,
             visited: Vec::new(),
             panes: HashMap::new(),
+            editors: HashMap::new(),
+            files: files.clone(),
             next_id: 0,
             sidebar: session.sidebar.unwrap_or(true),
             overlay: None,
@@ -257,8 +271,15 @@ impl Root {
             window,
             |root, _, event, window, cx| root.on_sessions_event(event, window, cx),
         ));
-        if root.side == Some(Side::Sessions) {
-            sessions.update(cx, |s, cx| s.set_active(true, cx));
+        root._subscriptions.push(
+            cx.subscribe_in(&files, window, |root, _, event, window, cx| {
+                root.on_files_event(event, window, cx)
+            }),
+        );
+        match root.side {
+            Some(Side::Sessions) => sessions.update(cx, |s, cx| s.set_active(true, cx)),
+            Some(Side::Files) => files.update(cx, |f, cx| f.set_active(true, cx)),
+            _ => {}
         }
         root._subscriptions
             .push(cx.observe(&usage, |_, _, cx| cx.notify()));
@@ -392,7 +413,10 @@ impl Root {
                 for t in w.tabs {
                     let mut ids = HashMap::new();
                     let root = t.root.map_panes(&mut |old| {
-                        let new = self.create_pane(t.cwds.get(&old).cloned(), window, cx);
+                        let new = match t.files.get(&old) {
+                            Some(file) => self.create_editor(file.clone(), false, window, cx),
+                            None => self.create_pane(t.cwds.get(&old).cloned(), window, cx),
+                        };
                         ids.insert(old, new);
                         new
                     });
@@ -448,6 +472,14 @@ impl Root {
                                 .into_iter()
                                 .filter_map(|p| Some((p, self.pane(p)?.read(cx).cwd()?)))
                                 .collect(),
+                            files: t
+                                .root
+                                .panes()
+                                .into_iter()
+                                .filter_map(|p| {
+                                    Some((p, self.editor(p)?.read(cx).path().to_path_buf()))
+                                })
+                                .collect(),
                         })
                         .collect(),
                 })
@@ -458,6 +490,7 @@ impl Root {
             font_size: None,
             changes_open: self.side == Some(Side::Changes),
             sessions_open: self.side == Some(Side::Sessions),
+            files_open: self.side == Some(Side::Files),
             changes_width: Some(self.side_width),
             window: Some(self.window_bounds),
         }
@@ -515,6 +548,76 @@ impl Root {
         id
     }
 
+    pub(super) fn editor(&self, id: PaneId) -> Option<&Entity<EditorView>> {
+        self.editors.get(&id).map(|e| &e.view)
+    }
+
+    fn create_editor(
+        &mut self,
+        path: PathBuf,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
+        let id = self.id();
+        self.put_editor(id, path, preview, window, cx);
+        id
+    }
+
+    /// Coloca un editor en un panel; si ya había otro, lo sustituye.
+    fn put_editor(
+        &mut self,
+        id: PaneId,
+        path: PathBuf,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| EditorView::new(path, preview, window, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, move |root, _, event, _, cx| match event {
+                EditorEvent::Focused => root.on_pane_focused(id, cx),
+                EditorEvent::Changed => {
+                    root.sync_files(cx);
+                    root.changed(cx);
+                }
+                EditorEvent::Saved => {
+                    root.files.update(cx, |f, cx| f.refresh(true, cx));
+                    if root.side == Some(Side::Changes) {
+                        root.repo.update(cx, |r, cx| r.refresh(cx));
+                    }
+                }
+                EditorEvent::Notice(text) => root.show_toast(text.clone(), cx),
+                EditorEvent::OpenExternal(path) => cx.open_with_system(path),
+            });
+        self.editors.insert(
+            id,
+            EditorEntry {
+                view,
+                _subscription: subscription,
+            },
+        );
+    }
+
+    /// Suelta lo que haya en un panel: una terminal o un editor.
+    fn drop_pane(&mut self, id: PaneId) {
+        self.panes.remove(&id);
+        self.editors.remove(&id);
+    }
+
+    /// Carpeta de un panel: la de su shell o la del archivo que edita.
+    pub(super) fn pane_folder(&self, id: PaneId, cx: &App) -> Option<PathBuf> {
+        if let Some(v) = self.pane(id) {
+            return v.read(cx).cwd();
+        }
+        let file = self.editor(id)?.read(cx).path().to_path_buf();
+        // Una terminal junto a un archivo del proyecto empieza en el proyecto.
+        self.projects
+            .owner(&file)
+            .map(|p| p.path.clone())
+            .or_else(|| file.parent().map(Path::to_path_buf))
+    }
+
     pub(super) fn workspace(&self) -> &Workspace {
         &self.workspaces[self.active]
     }
@@ -549,7 +652,10 @@ impl Root {
         }
         if let Some(view) = self.active_view() {
             window.focus(&view.focus_handle(cx));
+        } else if let Some(view) = self.editor(self.active_pane()) {
+            window.focus(&view.focus_handle(cx));
         }
+        self.sync_files(cx);
         cx.notify();
     }
 
@@ -577,9 +683,7 @@ impl Root {
     }
 
     fn current_cwd(&self, cx: &App) -> Option<PathBuf> {
-        self.active_view()
-            .and_then(|v| v.read(cx).cwd())
-            .or_else(dirs::home_dir)
+        self.current_folder(cx).or_else(dirs::home_dir)
     }
 
     pub(super) fn split(
@@ -589,7 +693,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PaneId> {
-        let cwd = self.pane(target).and_then(|v| v.read(cx).cwd());
+        let cwd = self.pane_folder(target, cx);
         self.split_in(target, axis, cwd, window, cx)
     }
 
@@ -615,6 +719,11 @@ impl Root {
 
     /// Cierra un panel, pidiendo confirmación si hay un agente dentro.
     pub(super) fn close_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor(id).is_some() {
+            return self.guard_unsaved(&[id], window, cx, move |root, window, cx| {
+                root.remove_pane(id, window, cx)
+            });
+        }
         let agent = self
             .pane(id)
             .and_then(|v| v.read(cx).process.agent.as_ref().map(|a| a.kind));
@@ -680,10 +789,10 @@ impl Root {
                     tab.active = neighbor.filter(|n| panes.contains(n)).unwrap_or(panes[0]);
                     tab.zoomed = false;
                 }
-                self.panes.remove(&id);
+                self.drop_pane(id);
             }
             None => {
-                self.panes.remove(&id);
+                self.drop_pane(id);
                 self.workspaces[w].tabs.remove(t);
                 self.after_tab_removed(w, cx);
             }
@@ -806,7 +915,10 @@ impl Root {
 
     /// Carpeta del panel activo, si la tiene.
     pub(super) fn current_folder(&self, cx: &App) -> Option<PathBuf> {
-        self.active_view().and_then(|v| v.read(cx).cwd())
+        if self.workspaces.is_empty() {
+            return None;
+        }
+        self.pane_folder(self.active_pane(), cx)
     }
 
     pub(super) fn installed_agents(&self) -> &[AgentKind] {
@@ -877,7 +989,17 @@ impl Root {
         let Some(ws) = self.workspaces.get(index) else {
             return;
         };
-        let (id, name) = (ws.id, ws.name.clone());
+        let (id, panes) = (ws.id, ws.panes());
+        self.guard_unsaved(&panes, window, cx, move |root, window, cx| {
+            root.close_saved_workspace(id, window, cx)
+        });
+    }
+
+    fn close_saved_workspace(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspaces.iter().find(|w| w.id == id) else {
+            return;
+        };
+        let name = ws.name.clone();
         let agents = self.agents_in(&ws.panes(), cx);
         self.confirm(
             (agents > 0).then(|| {
@@ -894,7 +1016,7 @@ impl Root {
                     return;
                 };
                 for p in root.workspaces[i].panes() {
-                    root.panes.remove(&p);
+                    root.drop_pane(p);
                 }
                 root.workspaces[i].tabs.clear();
                 root.after_tab_removed(i, cx);
@@ -1021,6 +1143,11 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let pane = self.create_pane(cwd, window, cx);
+        self.insert_tab(pane, window, cx);
+    }
+
+    /// Añade una pestaña con un panel ya creado, junto a la activa.
+    fn insert_tab(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.id();
         let ws = &mut self.workspaces[self.active];
         let at = ws.active + 1;
@@ -1058,7 +1185,7 @@ impl Root {
             let mut leave: Vec<(PathBuf, Tab)> = Vec::new();
             for tab in std::mem::take(&mut self.workspaces[from].tabs) {
                 let mut owners = tab.root.panes().into_iter().map(|p| {
-                    let cwd = self.pane(p)?.read(cx).cwd()?;
+                    let cwd = self.pane_folder(p, cx)?;
                     Some(self.projects.owner(&cwd)?.path.clone())
                 });
                 // Una pestaña con paneles de varios sitios se queda donde está.
@@ -1124,6 +1251,18 @@ impl Root {
             .find(|t| t.id == tab_id)
             .map(|t| t.root.panes())
             .unwrap_or_default();
+        self.guard_unsaved(&panes.clone(), window, cx, move |root, window, cx| {
+            root.close_saved_tab(tab_id, panes, window, cx)
+        });
+    }
+
+    fn close_saved_tab(
+        &mut self,
+        tab_id: u64,
+        panes: Vec<PaneId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let agents = self.agents_in(&panes, cx);
         self.confirm(
             (agents > 0).then(|| {
@@ -1142,7 +1281,7 @@ impl Root {
                     });
                 let Some((w, t)) = found else { return };
                 for p in root.workspaces[w].tabs[t].root.panes() {
-                    root.panes.remove(&p);
+                    root.drop_pane(p);
                 }
                 root.workspaces[w].tabs.remove(t);
                 root.after_tab_removed(w, cx);
@@ -1402,6 +1541,9 @@ impl Root {
         self.update_badge(cx);
         self.poll_repo(window_active, cx);
         self.poll_sessions(cx);
+        self.files
+            .update(cx, |f, _| f.window_active = window_active);
+        self.sync_files(cx);
         if changed {
             cx.notify();
         }
@@ -1631,6 +1773,7 @@ impl Root {
                 "Repartir las pestañas en sus proyectos",
                 Box::new(GroupTabs),
             ),
+            action(Icon::Files, "Archivos del proyecto", Box::new(ToggleFiles)),
             action(Icon::Branch, "Panel de cambios", Box::new(ToggleChanges)),
             action(
                 Icon::History,
@@ -1919,7 +2062,13 @@ impl Root {
         self.side = side;
         self.sessions
             .update(cx, |s, cx| s.set_active(side == Some(Side::Sessions), cx));
+        self.files
+            .update(cx, |f, cx| f.set_active(side == Some(Side::Files), cx));
         match side {
+            Some(Side::Files) => {
+                self.sync_files(cx);
+                self.files.update(cx, |f, cx| f.focus_search(window, cx));
+            }
             Some(Side::Changes) => {
                 self.focus_active(window, cx);
                 self.follow_repo(cx);
@@ -1939,7 +2088,7 @@ impl Root {
 
     /// El panel de cambios muestra el repositorio del panel activo.
     fn follow_repo(&mut self, cx: &mut Context<Self>) {
-        let dir = self.active_view().and_then(|v| v.read(cx).cwd());
+        let dir = self.current_folder(cx);
         self.repo.update(cx, |r, cx| r.set_dir(dir, cx));
     }
 
@@ -1978,6 +2127,7 @@ impl Root {
     ) {
         match event {
             ChangesEvent::Close => self.show_side(None, window, cx),
+            ChangesEvent::OpenFile(path) => self.open_file(path, OpenHow::Pinned, window, cx),
             ChangesEvent::PickBranch => self.pick_branch(window, cx),
             ChangesEvent::NewBranch => self.new_branch(None, window, cx),
             ChangesEvent::OpenGithubSettings => {
@@ -2009,29 +2159,193 @@ impl Root {
 
     // --- Historial de sesiones ----------------------------------------------------------
 
+    /// Proyecto en el que se está trabajando: el del espacio, el que contiene a
+    /// la carpeta actual, su repositorio o la propia carpeta.
+    fn project_folder(&mut self, cx: &App) -> Option<PathBuf> {
+        if let Some(p) = self.workspaces.get(self.active)?.project.clone() {
+            return Some(p);
+        }
+        let dir = self.current_folder(cx)?;
+        if let Some(p) = self.projects.owner(&dir) {
+            return Some(p.path.clone());
+        }
+        // El disco solo se mira al cambiar de carpeta.
+        if let Some((known, root)) = &self.repository
+            && *known == dir
+        {
+            return Some(root.clone());
+        }
+        let root = projects::repository(&dir).unwrap_or_else(|| dir.clone());
+        self.repository = Some((dir, root.clone()));
+        Some(root)
+    }
+
+    // --- Archivos ---------------------------------------------------------------------
+
+    /// Mantiene al día el panel de archivos: su carpeta y lo que se edita.
+    fn sync_files(&mut self, cx: &mut Context<Self>) {
+        if self.side != Some(Side::Files) || self.workspaces.is_empty() {
+            return;
+        }
+        let root = self.project_folder(cx);
+        let current = self
+            .editor(self.active_pane())
+            .map(|e| e.read(cx).path().to_path_buf());
+        let unsaved = self
+            .editors
+            .values()
+            .map(|e| e.view.read(cx))
+            .filter(|v| v.is_dirty())
+            .map(|v| v.path().to_path_buf())
+            .collect();
+        self.files.update(cx, |f, cx| {
+            f.set_root(root, cx);
+            f.set_current(current, unsaved, cx);
+        });
+    }
+
+    fn on_files_event(&mut self, event: &FilesEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FilesEvent::Close => self.show_side(None, window, cx),
+            FilesEvent::Blur => self.focus_active(window, cx),
+            FilesEvent::Notice(text) => self.show_toast(text.clone(), cx),
+            FilesEvent::OpenTerminal(dir) => {
+                self.open_project(dir, OpenIn::Tab, window, cx);
+            }
+            FilesEvent::Open(path, how) => self.open_file(path, *how, window, cx),
+            FilesEvent::Renamed(from, to) => {
+                for e in self.editors.values() {
+                    e.view.update(cx, |v, cx| {
+                        if let Ok(rest) = v.path().strip_prefix(from) {
+                            let path = if rest.as_os_str().is_empty() {
+                                to.clone()
+                            } else {
+                                to.join(rest)
+                            };
+                            v.set_path(path, cx);
+                        }
+                    });
+                }
+                self.sync_files(cx);
+            }
+        }
+    }
+
+    pub(super) fn open_file(
+        &mut self,
+        path: &Path,
+        how: OpenHow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if how == OpenHow::Neovim {
+            let folder = path.parent().unwrap_or(path).to_path_buf();
+            let folder = self.project_folder(cx).unwrap_or(folder);
+            self.new_tab_in(Some(folder), window, cx);
+            let command = format!(
+                "nvim {}",
+                crate::terminal::view::shell_escape(&path.to_string_lossy())
+            );
+            self.run_in(self.active_pane(), command, cx);
+            return;
+        }
+        // Un archivo abierto dos veces en el espacio daría dos versiones.
+        let here = self.workspace().panes();
+        let open = here
+            .iter()
+            .copied()
+            .find(|id| self.editor(*id).is_some_and(|e| e.read(cx).path() == path));
+        if let Some(id) = open {
+            if how != OpenHow::Preview
+                && let Some(e) = self.editor(id).cloned()
+            {
+                e.update(cx, |e, _| e.preview = false);
+            }
+            return self.reveal(id, window, cx);
+        }
+        let preview = how == OpenHow::Preview;
+        if how == OpenHow::Right {
+            let target = self.active_pane();
+            let Some((w, t)) = self.locate(target) else {
+                return;
+            };
+            let id = self.create_editor(path.to_path_buf(), false, window, cx);
+            let tab = &mut self.workspaces[w].tabs[t];
+            tab.root.split(target, Axis::Horizontal, id);
+            tab.active = id;
+            tab.zoomed = false;
+            return self.reveal(id, window, cx);
+        }
+        let reuse = here.iter().copied().find(|id| {
+            self.editor(*id)
+                .is_some_and(|e| e.read(cx).preview && !e.read(cx).is_dirty())
+        });
+        if let Some(id) = reuse {
+            self.put_editor(id, path.to_path_buf(), preview, window, cx);
+            return self.reveal(id, window, cx);
+        }
+        let id = self.create_editor(path.to_path_buf(), preview, window, cx);
+        self.insert_tab(id, window, cx);
+    }
+
+    /// ⌘S con el editor activo, aunque el teclado esté en otro panel lateral.
+    fn save_active(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = self.editor(self.active_pane()).cloned() {
+            e.update(cx, |e, cx| e.save(cx));
+        }
+    }
+
+    /// Pregunta qué hacer con los archivos sin guardar antes de cerrarlos.
+    fn guard_unsaved(
+        &mut self,
+        panes: &[PaneId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let unsaved: Vec<Entity<EditorView>> = panes
+            .iter()
+            .filter_map(|id| self.editor(*id).cloned())
+            .filter(|e| e.read(cx).is_dirty())
+            .collect();
+        let message = match unsaved.as_slice() {
+            [] => return then(self, window, cx),
+            [one] => format!("«{}» tiene cambios sin guardar", one.read(cx).name()),
+            many => format!("{} archivos tienen cambios sin guardar", many.len()),
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some("Si no los guardas, se perderán."),
+            &["Guardar", "No guardar", "Cancelar"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await;
+            let _ = this.update_in(cx, |root, window, cx| {
+                let go = match choice {
+                    // Si uno no se puede guardar, no se cierra nada.
+                    Ok(0) => unsaved.iter().all(|e| e.update(cx, |e, cx| e.save(cx))),
+                    Ok(1) => true,
+                    _ => false,
+                };
+                if go {
+                    then(root, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Mantiene al día la carpeta actual y las sesiones abiertas del panel.
     fn poll_sessions(&mut self, cx: &mut Context<Self>) {
         if self.side != Some(Side::Sessions) {
             return;
         }
-        // Casi todo cuelga de la carpeta personal: no sirve de filtro.
         let here = self
-            .current_folder(cx)
-            .filter(|d| Some(d) != dirs::home_dir().as_ref())
-            .map(|dir| {
-                if let Some(p) = self.projects.owner(&dir) {
-                    return p.path.clone();
-                }
-                // El disco solo se mira al cambiar de carpeta.
-                match &self.repository {
-                    Some((known, root)) if *known == dir => root.clone(),
-                    _ => {
-                        let root = projects::repository(&dir).unwrap_or_else(|| dir.clone());
-                        self.repository = Some((dir, root.clone()));
-                        root
-                    }
-                }
-            });
+            .project_folder(cx)
+            // Casi todo cuelga de la carpeta personal: no sirve de filtro.
+            .filter(|d| Some(d) != dirs::home_dir().as_ref());
         let live = self
             .panes
             .iter()
@@ -2216,6 +2530,13 @@ impl Root {
     }
 
     fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editors: Vec<PaneId> = self.editors.keys().copied().collect();
+        self.guard_unsaved(&editors, window, cx, |root, window, cx| {
+            root.quit_saved(window, cx)
+        });
+    }
+
+    fn quit_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let working = self
             .panes
             .values()
@@ -2272,6 +2593,8 @@ impl Root {
             GithubAccount => |r, w, cx| r.open_settings(Some(Section::Github), w, cx);
             ToggleChanges => |r, w, cx| r.toggle_side(Side::Changes, w, cx);
             ToggleSessions => |r, w, cx| r.toggle_side(Side::Sessions, w, cx);
+            ToggleFiles => |r, w, cx| r.toggle_side(Side::Files, w, cx);
+            SaveFile => |r, w, cx| r.save_active(cx);
             CycleTheme => |r, w, cx| r.cycle_theme(w, cx);
             NewWorkspace => |r, w, cx| r.new_workspace(w, cx);
             RenameWorkspace => |r, w, cx| r.begin_rename(r.active, w, cx);

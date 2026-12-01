@@ -75,6 +75,18 @@ estado se sigue mostrando. No se añade en subcomandos, si pasas tu propio
 solo se refresca cuando responde un Claude abierto aquí. Se desactiva en
 Configuración → Agentes.
 
+**Archivos y editor (⇧⌘E).** El árbol del proyecto, a la derecha, con un icono
+para cada tipo de archivo, las marcas de git y búsqueda por nombre. Un clic abre el
+archivo en vista previa (en cursiva: la sustituye el siguiente); doble clic lo deja
+fijo y ⌘ clic lo abre a la derecha, junto a tu terminal. Con clic derecho se crea,
+se cambia el nombre, se mueve a la papelera o se abre con Neovim.
+
+El editor es nativo: resaltado para unos 50 lenguajes, sangrado y pares automáticos,
+buscar y reemplazar, comentar, mover y duplicar líneas. Respeta codificación (UTF-8
+o Latin-1), saltos de línea, permisos y enlaces, y guarda de forma atómica. Si un
+agente cambia el archivo se recarga solo; si tenías cambios sin guardar, eliges. No
+se puede cerrar ni salir perdiendo cambios sin que pregunte. Límite: 10 MB, texto.
+
 **Sesiones (⇧⌘H).** El historial de tus conversaciones con Claude Code, Codex y
 OpenCode, con búsqueda en todo el texto (sin distinguir acentos ni mayúsculas) y
 filtros por agente y carpeta. ↑↓ y ↩ eligen y reanudan (⇧↩ divide); un clic
@@ -128,6 +140,8 @@ uso, sin escribir contraseñas en la app. Lo gestiona la herramienta oficial `gh
 | ⌃⇥ | pestaña siguiente |
 | ⌘J | ir al agente que te espera |
 | ⌘U | estadísticas |
+| ⇧⌘E | archivos del proyecto |
+| ⌘S / ⌃G / ⌘/ | guardar / ir a línea / comentar (en el editor) |
 | ⇧⌘H | historial de sesiones |
 | ⇧⌘G | panel de cambios |
 | ⌘F | buscar (regex) |
@@ -177,6 +191,8 @@ LARVITERM_SCRIPT=guion.txt cargo run --features automation   # guiones y captura
 src/layout.rs      árbol de paneles (lógica pura)
 src/projects.rs    accesos directos a carpetas
 src/limits.rs      uso del plan (sesión, semana y contexto)
+src/editor/        texto, historial, resaltado, lectura y guardado
+src/files/         árbol, iconos, marcas de git, búsqueda y operaciones
 src/terminal/      PTY, emulador, bloques, teclado, ratón y dibujo
 src/agents/        detección por proceso (libproc, sysctl)
 src/usage/         índice SQLite, lectores, precios e informes
@@ -188,6 +204,8 @@ shell/zsh/         integración OSC 133
 
 ## Límites conocidos
 
+- El editor no ajusta líneas largas, no tiene varios cursores ni servidor de
+  lenguaje (LSP). Las gramáticas son las de Sublime/bat (`syntect` y `two-face`).
 - Probada en macOS 27 con Apple Silicon.
 - El lector de Codex sigue su formato documentado, pero no se ha contrastado con
   registros reales con consumo.

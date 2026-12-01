@@ -59,6 +59,8 @@ fn native(verb: &str, rest: &str) -> bool {
         "up" => mouse(2, n[0], n[1], 1),
         // Igual que `down`/`up`, pero por la cola de eventos de la app.
         "post" => post_click(n[0], n[1], 1),
+        // Pulsa un botón del aviso nativo abierto.
+        "answer" => answer(rest),
         "double" => {
             post_click(n[0], n[1], 1);
             post_click(n[0], n[1], 2);
@@ -225,6 +227,42 @@ fn right_click(x: f32, y: f32) {
             } else {
                 let _: () = msg_send![view, rightMouseUp: ns];
             }
+        }
+    }
+}
+
+fn answer(title: &str) {
+    unsafe fn find(view: Id, title: &str) -> Option<Id> {
+        unsafe {
+            let is_button: objc::runtime::BOOL = msg_send![view, isKindOfClass: class!(NSButton)];
+            if is_button == objc::runtime::YES {
+                let text: Id = msg_send![view, title];
+                let raw: *const std::ffi::c_char = msg_send![text, UTF8String];
+                if std::ffi::CStr::from_ptr(raw).to_string_lossy() == title {
+                    return Some(view);
+                }
+            }
+            let children: Id = msg_send![view, subviews];
+            let count: usize = msg_send![children, count];
+            (0..count).find_map(|i| {
+                let child: Id = msg_send![children, objectAtIndex: i];
+                find(child, title)
+            })
+        }
+    }
+    unsafe {
+        let sheet: Id = msg_send![ns_window(), attachedSheet];
+        if sheet.is_null() {
+            eprintln!("no hay ningún aviso");
+            return;
+        }
+        let content: Id = msg_send![sheet, contentView];
+        match find(content, title) {
+            Some(button) => {
+                let null: Id = std::ptr::null_mut();
+                let _: () = msg_send![button, performClick: null];
+            }
+            None => eprintln!("el aviso no tiene «{title}»"),
         }
     }
 }

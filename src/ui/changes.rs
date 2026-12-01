@@ -46,6 +46,7 @@ pub enum ChangesEvent {
         commit: Option<Commit>,
     },
     OpenGithubSettings,
+    OpenFile(PathBuf),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1389,6 +1390,9 @@ impl ChangesPanel {
             _ => theme.warning,
         };
         let code = if e.code == '?' { 'N' } else { e.code };
+        let (image, tint) = super::files::glyph(&name, e.path.ends_with('/'), false);
+        let editable = e.code != 'D' && !e.path.ends_with('/');
+        let file = e.path.clone();
         let source = match area {
             Area::Staged => Source::Staged(Some(e.path.clone())),
             Area::Untracked => Source::Untracked(e.path.clone()),
@@ -1424,6 +1428,7 @@ impl ChangesPanel {
                     .text_color(hex(color))
                     .child(code.to_string()),
             )
+            .child(icon(image, 14., tint.color(theme)))
             .child(
                 div()
                     .ellipsis()
@@ -1449,6 +1454,18 @@ impl ChangesPanel {
                     .bg(hex(theme.hover))
                     .invisible()
                     .group_hover(group, |s| s.visible())
+                    .when(editable, |d| {
+                        d.child(
+                            icon_button(("edit", i), Icon::FileText, "Abrir en el editor", theme)
+                                .on_click(cx.listener(move |p, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let root = p.repo.read(cx).git.as_ref().map(|g| g.root());
+                                    if let Some(path) = root.map(|r| r.join(&file)) {
+                                        cx.emit(ChangesEvent::OpenFile(path));
+                                    }
+                                })),
+                        )
+                    })
                     .when(matches!(area, Area::Unstaged | Area::Untracked), |d| {
                         let (glyph, text) = if area == Area::Untracked {
                             (Icon::Trash, "Mover a la papelera")

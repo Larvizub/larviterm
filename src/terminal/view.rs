@@ -1077,7 +1077,7 @@ impl Render for TerminalView {
 }
 
 /// Escapa una ruta para pegarla en un shell POSIX.
-fn shell_escape(path: &str) -> String {
+pub fn shell_escape(path: &str) -> String {
     let safe = |c: char| c.is_alphanumeric() || "/._-+@%:,=".contains(c);
     if !path.is_empty() && path.chars().all(safe) {
         path.to_string()

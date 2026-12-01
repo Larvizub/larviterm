@@ -17,6 +17,7 @@ pub struct Session {
     pub font_size: Option<f32>,
     pub changes_open: bool,
     pub sessions_open: bool,
+    pub files_open: bool,
     /// Ancho del panel derecho (cambios o sesiones).
     pub changes_width: Option<f32>,
     /// x, y, ancho, alto
@@ -40,6 +41,9 @@ pub struct TabState {
     pub active: PaneId,
     #[serde(default)]
     pub cwds: HashMap<PaneId, PathBuf>,
+    /// Paneles que son editores, con su archivo.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub files: HashMap<PaneId, PathBuf>,
 }
 
 impl Session {
@@ -96,6 +100,7 @@ mod tests {
                     root: Node::from_preset(Preset::Grid, &[1, 2, 3, 4]).unwrap(),
                     active: 3,
                     cwds: HashMap::from([(1, PathBuf::from("/tmp"))]),
+                    files: HashMap::from([(2, PathBuf::from("/tmp/a.rs"))]),
                 }],
                 active: 0,
             }],
@@ -105,6 +110,7 @@ mod tests {
             font_size: Some(14.0),
             changes_open: false,
             sessions_open: true,
+            files_open: false,
             changes_width: Some(400.0),
             window: Some([1.0, 2.0, 3.0, 4.0]),
         };
@@ -133,6 +139,7 @@ mod tests {
                         },
                         active: 1,
                         cwds: HashMap::new(),
+                        files: HashMap::new(),
                     }],
                     active: 9,
                 },
@@ -143,6 +150,7 @@ mod tests {
                         root: Node::leaf(5),
                         active: 77,
                         cwds: HashMap::new(),
+                        files: HashMap::new(),
                     }],
                     active: 9,
                 },
