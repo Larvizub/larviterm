@@ -5,9 +5,11 @@ con [GPUI](https://www.gpui.rs)), emulación VT de
 [alacritty_terminal](https://crates.io/crates/alacritty_terminal), espacios de
 trabajo divisibles y detección de agentes de IA con estadísticas de uso.
 
-De los agentes solo se guardan metadatos (tokens, modelo, proyecto, hora), nunca
-conversaciones, y no salen de tu Mac. La app solo usa la red a través de `git` y
-`gh` (al subir, traer o consultar GitHub) y de `claude` si pulsas «Redactar».
+De los agentes se guardan metadatos (tokens, modelo, proyecto, hora) y, si usas el
+historial de sesiones, un índice privado con el texto de tus conversaciones para
+poder buscarlas; se puede desactivar. Nada de eso sale de tu Mac. La app solo usa la
+red a través de `git` y `gh` (al subir, traer o consultar GitHub) y de `claude` si
+pulsas «Redactar».
 
 ## Instalar
 
