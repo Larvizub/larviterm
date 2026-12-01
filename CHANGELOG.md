@@ -1,5 +1,10 @@
 # Registro de cambios
 
+## 0.8.1
+
+- Comandos de Firebase: sesión, proyectos, emuladores, despliegues, vistas previas, Functions, Firestore, usuarios y más.
+- Icono propio para los archivos de Firebase en el panel.
+
 ## 0.8.0
 
 - Comandos guardados: clic derecho en la terminal (o ⌥⌘P) para elegir entre más de 200 de fábrica, por categorías, y los tuyos. Un clic lo escribe; ▶ o ⌘ clic lo ejecuta.

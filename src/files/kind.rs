@@ -94,6 +94,12 @@ fn by_name(name: &str) -> Option<(Icon, Tint)> {
         "makefile" | "gnumakefile" | "cmakelists.txt" | "justfile" | "rakefile" => {
             (Icon::Hammer, Tint::Yellow)
         }
+        "firebase.json"
+        | ".firebaserc"
+        | "firestore.rules"
+        | "firestore.indexes.json"
+        | "storage.rules"
+        | "database.rules.json" => (Icon::Flame, Tint::Orange),
         ".gitignore" | ".gitattributes" | ".gitmodules" | ".gitkeep" | ".mailmap" => {
             (Icon::Branch, Tint::Orange)
         }
@@ -179,6 +185,7 @@ mod tests {
         assert_eq!(file("README.es.md").0, Icon::Book);
         assert_eq!(file("notas.md").0, Icon::Markdown);
         assert_eq!(file("Dockerfile.dev").0, Icon::Docker);
+        assert_eq!(file("firebase.json").0, Icon::Flame);
         assert_eq!(file(".env.local").0, Icon::Key);
         assert_eq!(file("app.test.ts").0, Icon::Flask);
         assert_eq!(file("MAIN.RS").0, Icon::Rust);

@@ -328,6 +328,153 @@ pub static CATEGORIES: &[Category] = &[
         ],
     },
     Category {
+        name: "Firebase",
+        icon: Icon::Flame,
+        needs: Some("firebase"),
+        commands: &[
+            ("Iniciar sesión", "firebase login"),
+            (
+                "Iniciar sesión sin navegador local",
+                "firebase login --no-localhost",
+            ),
+            ("Renovar la sesión", "firebase login --reauth"),
+            ("Cuentas", "firebase login:list"),
+            ("Cerrar sesión", "firebase logout"),
+            ("Mis proyectos", "firebase projects:list"),
+            ("Proyecto activo", "firebase use"),
+            ("Cambiar de proyecto", "firebase use {{proyecto}}"),
+            ("Vincular otro proyecto", "firebase use --add"),
+            ("Configurar esta carpeta", "firebase init"),
+            ("Configurar Hosting", "firebase init hosting"),
+            ("Configurar Functions", "firebase init functions"),
+            ("Configurar Firestore", "firebase init firestore"),
+            ("Configurar emuladores", "firebase init emulators"),
+            ("Emuladores: arrancar", "firebase emulators:start"),
+            (
+                "Emuladores: solo algunos",
+                "firebase emulators:start --only {{servicios=auth,firestore,functions}}",
+            ),
+            (
+                "Emuladores: conservar los datos",
+                "firebase emulators:start --import={{carpeta=./datos-emulador}} --export-on-exit",
+            ),
+            (
+                "Emuladores: depurar Functions",
+                "firebase emulators:start --inspect-functions",
+            ),
+            (
+                "Emuladores: guardar los datos",
+                "firebase emulators:export {{carpeta=./datos-emulador}}",
+            ),
+            (
+                "Emuladores: ejecutar pruebas",
+                "firebase emulators:exec \"{{comando=npm test}}\"",
+            ),
+            ("Servir Hosting en local", "firebase serve --only hosting"),
+            ("Desplegar todo", "firebase deploy"),
+            ("Ensayar el despliegue", "firebase deploy --dry-run"),
+            ("Desplegar con nota", "firebase deploy -m \"{{nota}}\""),
+            ("Desplegar Hosting", "firebase deploy --only hosting"),
+            ("Desplegar Functions", "firebase deploy --only functions"),
+            (
+                "Desplegar una función",
+                "firebase deploy --only functions:{{función}}",
+            ),
+            (
+                "Desplegar reglas de Firestore",
+                "firebase deploy --only firestore:rules",
+            ),
+            (
+                "Desplegar índices de Firestore",
+                "firebase deploy --only firestore:indexes",
+            ),
+            (
+                "Desplegar reglas de Storage",
+                "firebase deploy --only storage",
+            ),
+            (
+                "Desplegar reglas de Realtime Database",
+                "firebase deploy --only database",
+            ),
+            (
+                "Vista previa: publicar",
+                "firebase hosting:channel:deploy {{canal=prueba}} --expires {{caducidad=7d}}",
+            ),
+            ("Vista previa: canales", "firebase hosting:channel:list"),
+            (
+                "Vista previa: pasar a producción",
+                "firebase hosting:clone {{sitio}}:{{canal}} {{sitio}}:live",
+            ),
+            ("Sitios de Hosting", "firebase hosting:sites:list"),
+            ("Functions: lista", "firebase functions:list"),
+            (
+                "Functions: registro",
+                "firebase functions:log -n {{líneas=50}}",
+            ),
+            (
+                "Functions: registro de una",
+                "firebase functions:log --only {{función}}",
+            ),
+            ("Functions: consola", "firebase functions:shell"),
+            (
+                "Functions: guardar un secreto",
+                "firebase functions:secrets:set {{NOMBRE}}",
+            ),
+            (
+                "Functions: datos de un secreto",
+                "firebase functions:secrets:get {{NOMBRE}}",
+            ),
+            (
+                "Firestore: bases de datos",
+                "firebase firestore:databases:list",
+            ),
+            ("Firestore: índices", "firebase firestore:indexes"),
+            (
+                "Realtime Database: leer una ruta",
+                "firebase database:get {{ruta=/}} --pretty",
+            ),
+            (
+                "Realtime Database: instancias",
+                "firebase database:instances:list",
+            ),
+            (
+                "Usuarios: exportar",
+                "firebase auth:export {{archivo=usuarios.json}}",
+            ),
+            (
+                "Usuarios: importar",
+                "firebase auth:import {{archivo=usuarios.json}}",
+            ),
+            ("Aplicaciones", "firebase apps:list"),
+            (
+                "Crear aplicación web",
+                "firebase apps:create WEB \"{{nombre}}\"",
+            ),
+            (
+                "Configuración del SDK",
+                "firebase apps:sdkconfig {{plataforma=WEB}}",
+            ),
+            ("Remote Config", "firebase remoteconfig:get"),
+            (
+                "Remote Config: versiones",
+                "firebase remoteconfig:versions:list",
+            ),
+            ("Extensiones", "firebase ext:list"),
+            (
+                "App Hosting: servicios",
+                "firebase apphosting:backends:list",
+            ),
+            (
+                "Repartir una app a probadores",
+                "firebase appdistribution:distribute {{archivo}} --app {{id de la app}} --groups \"{{grupos}}\"",
+            ),
+            ("Abrir la consola web", "firebase open"),
+            ("Abrir el sitio publicado", "firebase open hosting:site"),
+            ("Versión de la CLI", "firebase --version"),
+            ("Ayuda de un comando", "firebase help {{comando=deploy}}"),
+        ],
+    },
+    Category {
         name: "Python",
         icon: Icon::Python,
         needs: Some("python3"),
