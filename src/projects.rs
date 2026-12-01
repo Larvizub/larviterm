@@ -133,14 +133,14 @@ impl Projects {
     }
 }
 
-/// Orden en que se ven los espacios: primero los sueltos y después los de los
-/// proyectos, según la lista. Recibe el proyecto de cada espacio.
+/// Orden en que se ven los espacios: primero Raíz y después los de los proyectos,
+/// según la lista. Recibe el proyecto de cada espacio.
 pub fn sidebar_order(spaces: &[Option<&Path>], projects: &[Project]) -> Vec<usize> {
-    let loose = (0..spaces.len()).filter(|i| spaces[*i].is_none());
+    let root = spaces.iter().position(|s| s.is_none());
     let owned = projects
         .iter()
         .filter_map(|p| spaces.iter().position(|s| *s == Some(&p.path)));
-    loose.chain(owned).collect()
+    root.into_iter().chain(owned).collect()
 }
 
 /// Lo que se averigua mirando el disco.
@@ -197,8 +197,8 @@ mod tests {
         };
         let projects = [p("/a"), p("/b"), p("/c")];
         let (a, c) = (Path::new("/a"), Path::new("/c"));
-        let spaces = [Some(c), None, Some(a), None];
-        assert_eq!(sidebar_order(&spaces, &projects), vec![1, 3, 2, 0]);
+        let spaces = [Some(c), None, Some(a)];
+        assert_eq!(sidebar_order(&spaces, &projects), vec![1, 2, 0]);
         assert_eq!(sidebar_order(&[Some(c)], &projects), vec![0]);
         assert!(sidebar_order(&[], &projects).is_empty());
     }

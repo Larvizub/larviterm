@@ -21,7 +21,8 @@ const MAX_RESULTS: usize = 60;
 
 pub enum Command {
     Action(Box<dyn Action>),
-    Workspace(usize),
+    /// Ir a Raíz.
+    Root,
     Pane(PaneId),
     Insert(String),
     LaunchAgent(AgentKind),
@@ -38,7 +39,7 @@ impl Clone for Command {
     fn clone(&self) -> Self {
         match self {
             Command::Action(a) => Command::Action(a.boxed_clone()),
-            Command::Workspace(i) => Command::Workspace(*i),
+            Command::Root => Command::Root,
             Command::Pane(p) => Command::Pane(*p),
             Command::Insert(s) => Command::Insert(s.clone()),
             Command::LaunchAgent(k) => Command::LaunchAgent(*k),

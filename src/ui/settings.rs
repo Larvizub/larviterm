@@ -287,7 +287,7 @@ impl SettingsView {
         page()
             .child(row(
                 "Restaurar la sesión al abrir",
-                "Recupera espacios, pestañas, divisiones y carpetas.",
+                "Recupera proyectos, pestañas, divisiones y carpetas.",
                 self.switch(
                     "window.restore_session",
                     c.window.restore_session,
@@ -925,7 +925,7 @@ impl SettingsView {
     fn shortcuts(&self, theme: &Theme) -> Div {
         let groups: [(&str, &[(&str, &str)]); 5] = [
             (
-                "Paneles y espacios",
+                "Paneles y proyectos",
                 &[
                     ("cmd-d", "Dividir a la derecha"),
                     ("cmd-shift-d", "Dividir hacia abajo"),
@@ -934,8 +934,8 @@ impl SettingsView {
                     ("cmd-alt-right", "Ir al panel de al lado"),
                     ("ctrl-cmd-right", "Redimensionar panel"),
                     ("cmd-t", "Nueva pestaña"),
-                    ("cmd-n", "Nuevo espacio"),
-                    ("cmd-1", "Ir a un espacio (1–9)"),
+                    ("cmd-n", "Nueva terminal en Raíz"),
+                    ("cmd-1", "Ir a Raíz (1) o a un proyecto abierto (2–9)"),
                     ("cmd-o", "Buscar un proyecto"),
                     ("alt-cmd-1", "Ir a un proyecto (1–9)"),
                     ("cmd-b", "Barra lateral"),

@@ -23,8 +23,8 @@ actions!(
         ScrollPageDown,
         ScrollTop,
         ScrollBottom,
-        NewWorkspace,
-        RenameWorkspace,
+        NewRootTab,
+        RenameProject,
         CloseWorkspace,
         NextWorkspace,
         PreviousWorkspace,
@@ -108,12 +108,11 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("shift-pagedown", ScrollPageDown, T),
         KeyBinding::new("cmd-home", ScrollTop, T),
         KeyBinding::new("cmd-end", ScrollBottom, T),
-        // Espacios
-        KeyBinding::new("cmd-n", NewWorkspace, None),
-        KeyBinding::new("cmd-shift-r", RenameWorkspace, None),
+        // Raíz y proyectos
+        KeyBinding::new("cmd-n", NewRootTab, None),
+        KeyBinding::new("cmd-shift-r", RenameProject, None),
         KeyBinding::new("cmd-shift-]", NextWorkspace, None),
         KeyBinding::new("cmd-shift-[", PreviousWorkspace, None),
-        // Proyectos
         KeyBinding::new("cmd-o", OpenProject, None),
         // Pestañas
         KeyBinding::new("cmd-t", NewTab, None),

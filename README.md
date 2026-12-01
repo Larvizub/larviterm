@@ -25,10 +25,14 @@ para distribuir la app hay que firmarla con un Developer ID y notarizarla.
 
 ## Qué hace
 
-**Espacios → pestañas → paneles.** La barra lateral lista los espacios sueltos y los
-proyectos; cada uno tiene sus pestañas, y cada pestaña se divide en paneles. Los divisores se arrastran
+**Proyectos → pestañas → paneles.** La barra lateral lista Raíz y los proyectos; cada
+uno tiene sus pestañas, y cada pestaña se divide en paneles. Los divisores se arrastran
 (doble clic los iguala) y hay disposiciones listas: columnas, filas, cuadrícula
 2×2 y principal con pila. La sesión se restaura al abrir.
+
+**Raíz.** Una terminal convencional, en tu carpeta personal, para lo que no es de
+ningún proyecto. Está siempre arriba: un clic o ⌘1 lleva a ella, y ⌘N abre ahí una
+terminal nueva desde cualquier sitio.
 
 **Proyectos.** Cada carpeta que añades es su propio espacio, con pestañas
 independientes. Un clic lleva a él tal como lo dejaste, o lo crea; ⌘T abre las
@@ -36,8 +40,8 @@ pestañas en su carpeta. La fila muestra su rama, cuántas pestañas tiene y sus
 agentes. Con clic derecho se divide, se abre con un agente o se ven sus sesiones.
 Se añaden con +, arrastrando desde Finder o con la carpeta actual, y se reordenan
 arrastrando. «Repartir pestañas en sus proyectos» (⌘P) lleva a su sitio las que
-tengas en espacios sueltos. Quitar un proyecto no toca la carpeta ni cierra sus
-pestañas, que quedan en un espacio suelto.
+tengas en Raíz. Quitar un proyecto no toca la carpeta ni cierra sus pestañas, que
+pasan a Raíz.
 
 **Bloques de comandos.** Cada comando y su salida forman un bloque con su
 resultado y duración; los fallidos se marcan en rojo. Al pasar el ratón se puede
@@ -112,7 +116,8 @@ se puede cerrar ni salir perdiendo cambios sin que pregunte. Límite: 10 MB, tex
 OpenCode, con búsqueda en todo el texto (sin distinguir acentos ni mayúsculas) y
 filtros por agente y carpeta. ↑↓ y ↩ eligen y reanudan (⇧↩ divide); un clic
 muestra cómo empezó, lo último que pediste y su consumo; el doble clic reanuda.
-Con clic derecho se abre abajo, en un espacio nuevo o, en Claude Code, bifurcada.
+Con clic derecho se abre a la derecha, abajo o, en Claude Code, bifurcada. Cada una
+se reanuda en su proyecto o, si no es de ninguno, en Raíz.
 Si ya está abierta en un panel, lleva a él en lugar de duplicarla.
 
 | Agente | Reanuda con |
@@ -154,8 +159,9 @@ uso, sin escribir contraseñas en la app. Lo gestiona la herramienta oficial `gh
 | ⌃⌘ + flechas | redimensionar panel |
 | ⇧⌘↩ | ampliar o restaurar panel |
 | ⌘W | cerrar panel |
-| ⌘T / ⌘N | pestaña / espacio nuevo |
-| ⌘1 … ⌘9 | ir a un espacio |
+| ⌘T / ⌘N | pestaña nueva aquí / en Raíz |
+| ⌘1 | ir a Raíz |
+| ⌘2 … ⌘9 | ir a un proyecto abierto |
 | ⌘O | buscar un proyecto |
 | ⌥⌘1 … ⌥⌘9 | ir a un proyecto |
 | ⌃⇥ | pestaña siguiente |

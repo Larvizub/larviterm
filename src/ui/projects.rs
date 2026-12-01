@@ -12,7 +12,7 @@ use super::components::{Ellipsis, agent_badge, icon, icon_button, tip};
 use super::controls::{menu_item, menu_panel, menu_separator};
 use super::label::label;
 use super::palette::{Command, Entry, Palette};
-use super::workspace::{RenameTarget, Root, Side};
+use super::workspace::{ROOT_NAME, Root, Side};
 use crate::actions::AddProject;
 use crate::agents::AgentKind;
 use crate::assets::Icon;
@@ -32,7 +32,6 @@ pub enum OpenIn {
     Tab,
     SplitRight,
     SplitDown,
-    Workspace,
 }
 
 /// Proyecto que se está arrastrando para reordenarlo.
@@ -74,7 +73,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.project_menu = None;
-        match self.space_of(path) {
+        match self.space_of(Some(path)) {
             Some(i) => self.select_workspace(i, window, cx),
             None => {
                 self.open_project(path, OpenIn::Tab, window, cx);
@@ -82,8 +81,28 @@ impl Root {
         }
     }
 
-    /// Abre una terminal en la carpeta. Si es de un proyecto, en su espacio.
-    /// Devuelve el panel nuevo.
+    /// Va a Raíz, o la abre en la carpeta personal.
+    pub(super) fn visit_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.space_of(None) {
+            Some(i) => self.select_workspace(i, window, cx),
+            None => self.open_root(window, cx),
+        }
+    }
+
+    /// Terminal nueva en la carpeta personal, como en cualquier terminal.
+    pub(super) fn open_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_in(
+            None,
+            ROOT_NAME.into(),
+            dirs::home_dir(),
+            OpenIn::Tab,
+            window,
+            cx,
+        );
+    }
+
+    /// Abre una terminal en la carpeta: en su proyecto o, si no es de ninguno, en
+    /// Raíz. Devuelve el panel nuevo.
     pub(super) fn open_project(
         &mut self,
         folder: &Path,
@@ -99,19 +118,28 @@ impl Root {
             );
             return None;
         }
+        let (project, name) = match self.projects.owner(folder) {
+            Some(p) => (Some(p.path.clone()), p.label()),
+            None => (None, ROOT_NAME.into()),
+        };
         let cwd = Some(folder.to_path_buf());
-        let owner = self
-            .projects
-            .owner(folder)
-            .map(|p| (p.path.clone(), p.label()));
-        let owned = owner.is_some();
-        if let Some((project, name)) = owner {
-            match self.space_of(&project) {
-                Some(i) => self.select_workspace(i, window, cx),
-                None => {
-                    self.new_workspace_in(name, Some(project), cwd, window, cx);
-                    return Some(self.active_pane());
-                }
+        self.open_in(project, name, cwd, place, window, cx)
+    }
+
+    fn open_in(
+        &mut self,
+        project: Option<PathBuf>,
+        name: String,
+        cwd: Option<PathBuf>,
+        place: OpenIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PaneId> {
+        match self.space_of(project.as_deref()) {
+            Some(i) => self.select_workspace(i, window, cx),
+            None => {
+                self.new_workspace_in(name, project, cwd, window, cx);
+                return Some(self.active_pane());
             }
         }
         match place {
@@ -121,11 +149,7 @@ impl Root {
             OpenIn::SplitDown => {
                 self.split_in(self.active_pane(), Axis::Vertical, cwd, window, cx)?;
             }
-            // Un proyecto ya es su propio espacio.
-            OpenIn::Workspace if !owned => {
-                self.new_workspace_in(folder_name(folder), None, cwd, window, cx);
-            }
-            OpenIn::Tab | OpenIn::Workspace => self.new_tab_in(cwd, window, cx),
+            OpenIn::Tab => self.new_tab_in(cwd, window, cx),
         }
         Some(self.active_pane())
     }
@@ -205,9 +229,9 @@ impl Root {
             self.show_toast(format!("No se pudo guardar la lista: {e}"), cx);
         }
         self.project_info.remove(path);
-        // Sus pestañas siguen abiertas, en un espacio suelto.
-        if let Some(i) = self.space_of(path) {
-            self.workspaces[i].project = None;
+        // Sus pestañas siguen abiertas, en Raíz.
+        if let Some(i) = self.space_of(Some(path)) {
+            self.move_to_root(i, cx);
         }
         self.focus_active(window, cx);
     }
@@ -350,7 +374,7 @@ impl Root {
             exists: true,
             branch: None,
         });
-        let space = self.space_of(&path);
+        let space = self.space_of(Some(&path));
         let open = space.is_some();
         let active = space == Some(self.active) && self.overlay.is_none();
         let tabs = space.map_or(0, |i| self.workspaces[i].tabs.len());
@@ -358,10 +382,7 @@ impl Root {
             .map(|i| self.workspaces[i].panes())
             .unwrap_or_default();
         let name = project.label();
-        let renaming = self
-            .rename
-            .as_ref()
-            .filter(|r| r.target == RenameTarget::Project(path.clone()));
+        let renaming = self.rename.as_ref().filter(|r| r.project == path);
         let mut detail = match (&info.branch, info.exists) {
             (_, false) => "la carpeta no existe".to_string(),
             (Some(b), _) => b.clone(),
@@ -553,7 +574,7 @@ impl Root {
         let theme = cx.theme().clone();
         let path = menu.path.clone();
         let exists = self.project_info.get(&path).is_none_or(|i| i.exists);
-        let space = self.space_of(&path);
+        let space = self.space_of(Some(&path));
         let agents: Vec<AgentKind> = self.installed_agents().iter().copied().take(4).collect();
 
         let open = |id: &'static str, text: &'static str, place: OpenIn, cx: &mut Context<Self>| {

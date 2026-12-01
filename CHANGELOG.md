@@ -1,5 +1,12 @@
 # Registro de cambios
 
+## 0.9.0
+
+- «Raíz» sustituye a la sección «Espacios»: una terminal convencional, en tu carpeta personal, siempre a mano en la barra lateral. Como cada proyecto ya es su espacio, no hace falta crear más.
+- ⌘N abre una terminal nueva en Raíz desde cualquier sitio y ⌘1 lleva a ella; ⌘2–9 van a los proyectos abiertos.
+- Las pestañas de los espacios sueltos pasan a Raíz al actualizar, sin perder ninguna. También las de un proyecto que se quita de la barra lateral.
+- Las carpetas y sesiones que no son de ningún proyecto se abren en Raíz. Desaparece «Reanudar en un espacio nuevo».
+
 ## 0.8.3
 
 - Comandos de Firebase Data Connect: emulador, compilar, generar SDK, ejecutar operaciones, Cloud SQL (diferencias, migración, consola, permisos) y despliegues.

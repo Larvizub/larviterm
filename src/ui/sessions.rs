@@ -903,13 +903,7 @@ impl SessionsPanel {
                     OpenIn::SplitRight,
                     cx,
                 ))
-                .child(open("s-down", "Reanudar abajo", OpenIn::SplitDown, cx))
-                .child(open(
-                    "s-space",
-                    "Reanudar en un espacio nuevo",
-                    OpenIn::Workspace,
-                    cx,
-                ));
+                .child(open("s-down", "Reanudar abajo", OpenIn::SplitDown, cx));
         }
         if item.kind == AgentKind::Claude {
             panel = panel.child(

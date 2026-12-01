@@ -181,7 +181,7 @@ fn set_menus(cx: &mut App) {
         Menu {
             name: "Archivo".into(),
             items: vec![
-                MenuItem::action("Nuevo espacio", NewWorkspace),
+                MenuItem::action("Nueva terminal en Raíz", NewRootTab),
                 MenuItem::action("Nueva pestaña", NewTab),
                 MenuItem::separator(),
                 MenuItem::action("Guardar archivo", SaveFile),
@@ -191,11 +191,11 @@ fn set_menus(cx: &mut App) {
                 MenuItem::action("Añadir la carpeta actual", AddCurrentProject),
                 MenuItem::action("Repartir pestañas en sus proyectos", GroupTabs),
                 MenuItem::separator(),
-                MenuItem::action("Renombrar espacio", RenameWorkspace),
+                MenuItem::action("Renombrar proyecto", RenameProject),
                 MenuItem::separator(),
                 MenuItem::action("Cerrar panel", ClosePane),
                 MenuItem::action("Cerrar pestaña", CloseTab),
-                MenuItem::action("Cerrar espacio", CloseWorkspace),
+                MenuItem::action("Cerrar todas sus pestañas", CloseWorkspace),
             ],
         },
         Menu {
@@ -258,8 +258,8 @@ fn set_menus(cx: &mut App) {
             name: "Ventana".into(),
             items: vec![
                 MenuItem::action("Minimizar", Minimize),
-                MenuItem::action("Espacio siguiente", NextWorkspace),
-                MenuItem::action("Espacio anterior", PreviousWorkspace),
+                MenuItem::action("Proyecto siguiente", NextWorkspace),
+                MenuItem::action("Proyecto anterior", PreviousWorkspace),
             ],
         },
     ]);

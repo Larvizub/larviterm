@@ -1,4 +1,4 @@
-//! Sesión guardada: espacios, pestañas, divisiones y carpetas.
+//! Sesión guardada: proyectos, pestañas, divisiones y carpetas.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ pub struct Session {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceState {
     pub name: String,
-    /// Carpeta del proyecto al que pertenece el espacio.
+    /// Carpeta del proyecto; sin ella es Raíz.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<PathBuf>,
     pub tabs: Vec<TabState>,
@@ -70,6 +70,35 @@ impl Session {
         }
         self.workspaces.retain(|w| !w.tabs.is_empty());
         self.active = self.active.min(self.workspaces.len().saturating_sub(1));
+    }
+
+    /// Deja un solo espacio por proyecto y uno para Raíz, que recibe lo que no es
+    /// de ningún proyecto conocido. No pierde pestañas.
+    pub fn group(&mut self, known: impl Fn(&Path) -> bool) {
+        let active = self.active;
+        self.active = 0;
+        let mut out: Vec<WorkspaceState> = Vec::new();
+        for (i, mut w) in std::mem::take(&mut self.workspaces).into_iter().enumerate() {
+            w.project = w.project.filter(|p| known(p));
+            let at = match out.iter().position(|o| o.project == w.project) {
+                Some(at) => {
+                    let offset = out[at].tabs.len();
+                    out[at].tabs.append(&mut w.tabs);
+                    if i == active {
+                        out[at].active = offset + w.active;
+                    }
+                    at
+                }
+                None => {
+                    out.push(w);
+                    out.len() - 1
+                }
+            };
+            if i == active {
+                self.active = at;
+            }
+        }
+        self.workspaces = out;
     }
 
     /// Escritura atómica: un cierre a medias no corrompe la sesión.
@@ -116,6 +145,52 @@ mod tests {
         };
         s.save(&path).unwrap();
         assert_eq!(Session::load(&path), s);
+    }
+
+    #[test]
+    fn loose_spaces_become_one_root() {
+        let tab = |n: PaneId| TabState {
+            root: Node::leaf(n),
+            active: n,
+            cwds: HashMap::new(),
+            files: HashMap::new(),
+        };
+        let space = |project: Option<&str>, tabs: &[PaneId], active| WorkspaceState {
+            name: "x".into(),
+            project: project.map(PathBuf::from),
+            tabs: tabs.iter().map(|n| tab(*n)).collect(),
+            active,
+        };
+        let mut s = Session {
+            workspaces: vec![
+                space(Some("/a"), &[1], 0),
+                space(None, &[2, 3], 1),
+                space(Some("/quitado"), &[4], 0),
+                space(Some("/b"), &[5], 0),
+                space(None, &[6, 7], 1),
+                space(Some("/a"), &[8], 0),
+            ],
+            active: 4,
+            ..Default::default()
+        };
+        s.group(|p| p != Path::new("/quitado"));
+        assert_eq!(
+            s.workspaces,
+            vec![
+                space(Some("/a"), &[1, 8], 0),
+                // Sigue delante la pestaña en la que se estaba: la 7.
+                space(None, &[2, 3, 4, 6, 7], 4),
+                space(Some("/b"), &[5], 0),
+            ]
+        );
+        assert_eq!(s.active, 1);
+
+        let before = s.clone();
+        s.group(|_| true);
+        assert_eq!(s, before, "lo ya agrupado no cambia");
+        let mut empty = Session::default();
+        empty.group(|_| true);
+        assert_eq!(empty, Session::default());
     }
 
     #[test]

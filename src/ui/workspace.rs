@@ -1,4 +1,4 @@
-//! Ventana principal: espacios → pestañas → paneles divididos.
+//! Ventana principal: Raíz y proyectos → pestañas → paneles divididos.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -57,10 +57,14 @@ pub struct Tab {
     pub zoomed: bool,
 }
 
+/// Nombre del espacio que no es de ningún proyecto.
+pub(super) const ROOT_NAME: &str = "Raíz";
+
+/// Espacio de un proyecto, o Raíz. Hay como mucho uno de cada.
 pub struct Workspace {
     pub id: u64,
     pub name: String,
-    /// Proyecto al que pertenece; los demás espacios son sueltos.
+    /// Proyecto al que pertenece; sin él es Raíz.
     pub project: Option<PathBuf>,
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -91,14 +95,8 @@ pub struct Drag {
     last: f32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum RenameTarget {
-    Workspace(u64),
-    Project(PathBuf),
-}
-
 pub struct Rename {
-    pub target: RenameTarget,
+    pub project: PathBuf,
     pub input: Entity<TextInput>,
     _subscriptions: Vec<Subscription>,
 }
@@ -417,9 +415,10 @@ impl Root {
 
     // --- Sesión -----------------------------------------------------------------
 
-    fn restore(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
+    fn restore(&mut self, mut session: Session, window: &mut Window, cx: &mut Context<Self>) {
         let restore = Settings::get(cx).config.window.restore_session;
         if restore {
+            session.group(|p| self.projects.get(p).is_some());
             for w in session.workspaces {
                 let id = self.id();
                 let mut tabs = Vec::new();
@@ -444,13 +443,11 @@ impl Root {
                         zoomed: false,
                     });
                 }
-                // Un proyecto que ya no está en la lista deja un espacio suelto.
-                let project = w.project.filter(|p| self.space_of(p).is_none());
-                let project = project.and_then(|p| self.projects.get(&p).cloned());
+                let project = w.project.as_deref().and_then(|p| self.projects.get(p));
                 self.workspaces.push(Workspace {
                     id,
-                    name: project.as_ref().map_or(w.name, |p| p.label()),
-                    project: project.map(|p| p.path),
+                    name: project.map_or(ROOT_NAME.into(), |p| p.label()),
+                    project: w.project,
                     tabs,
                     active: w.active,
                 });
@@ -459,7 +456,7 @@ impl Root {
         }
         if self.workspaces.is_empty() {
             let cwd = dirs::home_dir();
-            self.add_workspace("Principal".into(), None, cwd, window, cx);
+            self.add_workspace(ROOT_NAME.into(), None, cwd, window, cx);
         }
         self.focus_active(window, cx);
     }
@@ -871,15 +868,15 @@ impl Root {
         }
     }
 
-    /// Espacio de un proyecto, si está abierto.
-    pub(super) fn space_of(&self, project: &Path) -> Option<usize> {
+    /// Espacio de un proyecto (o Raíz, sin él), si está abierto.
+    pub(super) fn space_of(&self, project: Option<&Path>) -> Option<usize> {
         self.workspaces
             .iter()
-            .position(|w| w.project.as_deref() == Some(project))
+            .position(|w| w.project.as_deref() == project)
     }
 
     /// Índices de los espacios tal como se ven en la barra lateral.
-    pub(super) fn ordered_spaces(&self) -> Vec<usize> {
+    fn ordered_spaces(&self) -> Vec<usize> {
         let spaces: Vec<Option<&Path>> = self
             .workspaces
             .iter()
@@ -920,15 +917,6 @@ impl Root {
             active: 0,
         });
         self.activate(self.workspaces.len() - 1);
-    }
-
-    pub(super) fn new_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let cwd = self.current_cwd(cx);
-        let name = (1..)
-            .map(|n| format!("Espacio {n}"))
-            .find(|n| !self.workspaces.iter().any(|w| w.name == *n))
-            .unwrap();
-        self.new_workspace_in(name, None, cwd, window, cx);
     }
 
     pub(super) fn new_workspace_in(
@@ -1037,8 +1025,8 @@ impl Root {
             (agents > 0).then(|| {
                 (
                     format!("«{name}» tiene {}", plural_agents(agents)),
-                    "Al cerrar el espacio se terminan sus procesos.".into(),
-                    "Cerrar espacio",
+                    "Al cerrar sus pestañas se terminan sus procesos.".into(),
+                    "Cerrar pestañas",
                 )
             }),
             window,
@@ -1070,20 +1058,12 @@ impl Root {
             .count()
     }
 
-    pub(super) fn begin_rename(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ws) = self.workspaces.get(index) else {
-            return;
-        };
-        if let Some(path) = ws.project.clone() {
-            return self.begin_project_rename(&path, window, cx);
+    /// Renombra el proyecto en el que se está.
+    fn rename_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.workspace().project.clone() {
+            Some(path) => self.begin_project_rename(&path, window, cx),
+            None => self.show_toast("Raíz no se puede renombrar, solo los proyectos", cx),
         }
-        let (target, name) = (RenameTarget::Workspace(ws.id), ws.name.clone());
-        self.rename_in_sidebar(target, name, "Nombre del espacio", window, cx);
     }
 
     pub(super) fn begin_project_rename(
@@ -1092,23 +1072,12 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(name) = self.projects.get(path).map(|p| p.label()) {
-            let target = RenameTarget::Project(path.to_path_buf());
-            self.rename_in_sidebar(target, name, "Nombre del proyecto", window, cx);
-        }
-    }
-
-    fn rename_in_sidebar(
-        &mut self,
-        target: RenameTarget,
-        name: String,
-        placeholder: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+        let Some(name) = self.projects.get(path).map(|p| p.label()) else {
+            return;
+        };
         self.sidebar = true;
         let input = cx.new(|cx| {
-            let mut i = TextInput::new(placeholder, cx);
+            let mut i = TextInput::new("Nombre del proyecto", cx);
             i.set_text(name, cx);
             i
         });
@@ -1125,7 +1094,7 @@ impl Root {
             }),
         ];
         self.rename = Some(Rename {
-            target,
+            project: path.to_path_buf(),
             input,
             _subscriptions: subscriptions,
         });
@@ -1138,23 +1107,14 @@ impl Root {
         };
         let text = rename.input.read(cx).text().trim().to_string();
         if accept {
-            match rename.target {
-                RenameTarget::Workspace(id) if !text.is_empty() => {
-                    if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == id) {
-                        w.name = text;
-                    }
-                }
-                RenameTarget::Workspace(_) => {}
-                // Vacío: recupera el nombre de la carpeta.
-                RenameTarget::Project(path) => {
-                    if let Err(e) = self.projects.rename(&path, &text) {
-                        self.show_toast(format!("No se pudo guardar la lista: {e}"), cx);
-                    }
-                    let label = self.projects.get(&path).map(|p| p.label());
-                    if let (Some(i), Some(label)) = (self.space_of(&path), label) {
-                        self.workspaces[i].name = label;
-                    }
-                }
+            let path = rename.project;
+            // Vacío: recupera el nombre de la carpeta.
+            if let Err(e) = self.projects.rename(&path, &text) {
+                self.show_toast(format!("No se pudo guardar la lista: {e}"), cx);
+            }
+            let label = self.projects.get(&path).map(|p| p.label());
+            if let (Some(i), Some(label)) = (self.space_of(Some(&path)), label) {
+                self.workspaces[i].name = label;
             }
         }
         self.focus_active(window, cx);
@@ -1198,21 +1158,35 @@ impl Root {
         self.changed(cx);
     }
 
-    /// Lleva las pestañas de los espacios sueltos al espacio de su proyecto, sin
-    /// tocar lo que corre en ellas.
+    /// Pasa a Raíz las pestañas de un proyecto, sin tocar lo que corre en ellas.
+    pub(super) fn move_to_root(&mut self, from: usize, cx: &mut Context<Self>) {
+        if self.space_of(None).is_none() {
+            let ws = &mut self.workspaces[from];
+            ws.project = None;
+            ws.name = ROOT_NAME.into();
+        } else {
+            let current = self.workspace().id;
+            let moved = self.workspaces.remove(from);
+            let root = self.space_of(None).expect("Raíz no es la que se quitó");
+            let ws = &mut self.workspaces[root];
+            let offset = ws.tabs.len();
+            ws.tabs.extend(moved.tabs);
+            if moved.id == current {
+                ws.active = offset + moved.active;
+                self.activate(root);
+            } else if let Some(i) = self.workspaces.iter().position(|w| w.id == current) {
+                self.active = i;
+            }
+        }
+        self.changed(cx);
+    }
+
+    /// Lleva las pestañas de Raíz que son de un proyecto a su espacio, sin tocar lo
+    /// que corre en ellas.
     fn group_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.active_pane();
-        let loose: Vec<u64> = self
-            .workspaces
-            .iter()
-            .filter(|w| w.project.is_none())
-            .map(|w| w.id)
-            .collect();
         let mut moved = 0;
-        for id in loose {
-            let Some(from) = self.workspaces.iter().position(|w| w.id == id) else {
-                continue;
-            };
+        if let Some(from) = self.space_of(None) {
             let mut stay = Vec::new();
             let mut leave: Vec<(PathBuf, Tab)> = Vec::new();
             for tab in std::mem::take(&mut self.workspaces[from].tabs) {
@@ -1233,7 +1207,7 @@ impl Root {
             ws.tabs = stay;
             for (project, tab) in leave {
                 moved += 1;
-                match self.space_of(&project) {
+                match self.space_of(Some(&project)) {
                     Some(i) => self.workspaces[i].tabs.push(tab),
                     None => {
                         let name = self.projects.get(&project).map(|p| p.label());
@@ -1257,7 +1231,7 @@ impl Root {
         }
         self.show_toast(
             match moved {
-                0 => "No hay pestañas de proyectos fuera de su espacio".to_string(),
+                0 => "No hay pestañas de proyectos en Raíz".to_string(),
                 1 => "1 pestaña movida a su proyecto".into(),
                 n => format!("{n} pestañas movidas a sus proyectos"),
             },
@@ -1727,7 +1701,7 @@ impl Root {
     fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         match command {
             Command::Action(a) => window.dispatch_action(a, cx),
-            Command::Workspace(i) => self.select_workspace(i, window, cx),
+            Command::Root => self.visit_root(window, cx),
             Command::Pane(id) => self.reveal(id, window, cx),
             Command::Insert(text) => {
                 if let Some(v) = self.active_view() {
@@ -1786,9 +1760,9 @@ impl Root {
             action(Icon::SplitDown, "Dividir hacia abajo", Box::new(SplitDown)),
             action(Icon::Plus, "Nueva pestaña", Box::new(NewTab)),
             action(
-                Icon::Layers,
-                "Nuevo espacio de trabajo",
-                Box::new(NewWorkspace),
+                Icon::Terminal,
+                "Nueva terminal en Raíz",
+                Box::new(NewRootTab),
             ),
             action(Icon::Folder, "Abrir un proyecto…", Box::new(OpenProject)),
             action(
@@ -1888,14 +1862,10 @@ impl Root {
             action(Icon::Close, "Cerrar pestaña", Box::new(CloseTab)),
             action(
                 Icon::Close,
-                "Cerrar espacio de trabajo",
+                "Cerrar todas las pestañas del proyecto",
                 Box::new(CloseWorkspace),
             ),
-            action(
-                Icon::Layers,
-                "Renombrar espacio de trabajo",
-                Box::new(RenameWorkspace),
-            ),
+            action(Icon::Folder, "Renombrar proyecto", Box::new(RenameProject)),
             action(Icon::Search, "Buscar en el panel", Box::new(Find)),
             action(Icon::Terminal, "Limpiar panel", Box::new(ClearBuffer)),
             action(Icon::ChevronUp, "Bloque anterior", Box::new(PreviousBlock)),
@@ -1939,20 +1909,14 @@ impl Root {
                 mono: false,
             });
         }
+        out.push(Entry {
+            icon: Icon::Terminal,
+            label: format!("Ir a {ROOT_NAME}").into(),
+            detail: "~".into(),
+            command: Command::Root,
+            mono: false,
+        });
         out.extend(self.project_entries("Ir al proyecto "));
-        for (i, w) in self.workspaces.iter().enumerate() {
-            // Los de proyectos ya están arriba.
-            if w.project.is_some() {
-                continue;
-            }
-            out.push(Entry {
-                icon: Icon::Layers,
-                label: format!("Ir al espacio {}", w.name).into(),
-                detail: "".into(),
-                command: Command::Workspace(i),
-                mono: false,
-            });
-        }
         out
     }
 
@@ -2635,8 +2599,8 @@ impl Root {
             ToggleFiles => |r, w, cx| r.toggle_side(Side::Files, w, cx);
             SaveFile => |r, w, cx| r.save_active(cx);
             CycleTheme => |r, w, cx| r.cycle_theme(w, cx);
-            NewWorkspace => |r, w, cx| r.new_workspace(w, cx);
-            RenameWorkspace => |r, w, cx| r.begin_rename(r.active, w, cx);
+            NewRootTab => |r, w, cx| r.open_root(w, cx);
+            RenameProject => |r, w, cx| r.rename_current(w, cx);
             CloseWorkspace => |r, w, cx| r.close_workspace(r.active, w, cx);
             NextWorkspace => |r, w, cx| r.cycle_workspace(1, w, cx);
             PreviousWorkspace => |r, w, cx| r.cycle_workspace(-1, w, cx);
@@ -2694,7 +2658,7 @@ impl Root {
                 if r.palette.is_some() { r.close_palette(w, cx) }
                 else {
                     let entries = r.palette_entries(cx);
-                    r.open_palette("Busca una acción, un espacio o un agente…", entries, w, cx)
+                    r.open_palette("Busca una acción, un proyecto o un agente…", entries, w, cx)
                 }
             };
             CommandHistory => |r, w, cx| {
@@ -2709,8 +2673,14 @@ impl Root {
             ToggleFullscreen => |r, w, cx| w.toggle_fullscreen();
         )
         .on_action(cx.listener(|r, a: &SelectWorkspace, w, cx| {
-            if let Some(i) = r.ordered_spaces().get(a.0).copied() {
-                r.select_workspace(i, w, cx)
+            // Raíz es siempre la primera, aunque no esté abierta.
+            if a.0 == 0 {
+                return r.visit_root(w, cx);
+            }
+            let mut projects = r.ordered_spaces();
+            projects.retain(|i| r.workspaces[*i].project.is_some());
+            if let Some(i) = projects.get(a.0 - 1) {
+                r.select_workspace(*i, w, cx)
             }
         }))
         .on_action(cx.listener(|r, a: &SelectProject, w, cx| r.open_nth_project(a.0, w, cx)))

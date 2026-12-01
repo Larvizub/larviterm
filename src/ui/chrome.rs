@@ -15,7 +15,7 @@ use super::label::label;
 use super::limits::{
     context_text, level, meter, now_ms, percent, session_note, stale_note, tooltip_lines, week_note,
 };
-use super::workspace::{GAP, Overlay, RenameTarget, Root, Side};
+use super::workspace::{GAP, Overlay, ROOT_NAME, Root, Side};
 use crate::agents::{AgentKind, AgentState, LiveAgent};
 use crate::assets::Icon;
 use crate::config::Settings;
@@ -75,11 +75,6 @@ fn pane_label(v: &TerminalView) -> PaneLabel {
 impl Root {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        // Los de los proyectos se ven en su propia sección.
-        let spaces: Vec<AnyElement> = (0..self.workspaces.len())
-            .filter(|i| self.workspaces[*i].project.is_none())
-            .map(|i| self.render_workspace_row(i, &theme, cx))
-            .collect();
         let agents = self.live_agents(cx);
         let agent_rows: Vec<AnyElement> = agents
             .iter()
@@ -109,22 +104,10 @@ impl Root {
                     ),
             )
             .child(
-                section("Espacios", &theme).child(
-                    icon_button("new-space", Icon::Plus, "Nuevo espacio ⌘N", &theme)
-                        .on_click(cx.listener(|r, _, w, cx| r.new_workspace(w, cx))),
-                ),
-            )
-            .child(
                 div()
-                    .id("spaces")
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .px(px(8.))
                     .flex_none()
-                    .max_h(relative(0.3))
-                    .overflow_y_scroll()
-                    .children(spaces),
+                    .px(px(8.))
+                    .child(self.render_root_row(&theme, cx)),
             )
             .child(div().h(px(8.)).flex_none())
             .child(
@@ -173,32 +156,27 @@ impl Root {
             .child(self.render_usage(&theme, cx))
     }
 
-    fn render_workspace_row(
-        &self,
-        index: usize,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let ws = &self.workspaces[index];
-        let active = index == self.active && self.overlay.is_none();
-        let panes = ws.panes();
-        let attention = panes
-            .iter()
-            .any(|p| self.pane(*p).is_some_and(|v| v.read(cx).attention));
+    /// Fila de Raíz: la terminal de siempre, fuera de los proyectos.
+    fn render_root_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let space = self.space_of(None);
+        let open = space.is_some();
+        let active = space == Some(self.active) && self.overlay.is_none();
+        let ws = space.map(|i| &self.workspaces[i]);
         let mut kinds = Vec::new();
-        for p in &panes {
-            if let Some(a) = self.pane(*p).and_then(|v| v.read(cx).process.agent.clone())
+        let mut attention = false;
+        for id in ws.map(|w| w.panes()).unwrap_or_default() {
+            let Some(view) = self.pane(id).map(|v| v.read(cx)) else {
+                continue;
+            };
+            attention |= view.attention;
+            if let Some(a) = &view.process.agent
                 && !kinds.contains(&a.kind)
             {
                 kinds.push(a.kind);
             }
         }
-        let renaming = self
-            .rename
-            .as_ref()
-            .filter(|r| r.target == RenameTarget::Workspace(ws.id));
-        let place = self
-            .label_of(ws.tab().active, cx)
+        let mut detail = ws
+            .and_then(|w| self.label_of(w.tab().active, cx))
             .map(|l| {
                 if l.detail.is_empty() {
                     l.title
@@ -206,24 +184,21 @@ impl Root {
                     l.detail
                 }
             })
-            .unwrap_or_default();
-        let count = panes.len();
-        let detail = if count == 1 {
-            place
-        } else {
-            format!("{place} · {count} paneles")
-        };
-        let group = format!("ws-{}", ws.id);
+            .unwrap_or_else(|| "~".into());
+        let tabs = ws.map_or(0, |w| w.tabs.len());
+        if tabs > 1 {
+            detail = format!("{tabs} pestañas · {detail}");
+        }
 
         div()
-            .id(("workspace", ws.id))
-            .group(group.clone())
+            .id("root-space")
+            .group("root-space")
             .relative()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
-            .h(px(42.))
+            .gap(px(9.))
+            .h(px(40.))
             .px(px(8.))
             .rounded(px(8.))
             .cursor_pointer()
@@ -234,37 +209,35 @@ impl Root {
                     div()
                         .absolute()
                         .left(px(-4.))
-                        .top(px(12.))
+                        .top(px(11.))
                         .w(px(3.))
                         .h(px(18.))
                         .rounded_full()
                         .bg(hex(theme.accent)),
                 )
             })
+            .child(icon(
+                Icon::Terminal,
+                15.,
+                hex(if open { theme.accent } else { theme.faint }),
+            ))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(match renaming {
-                        Some(r) => div()
-                            .flex()
-                            .text_size(px(13.))
-                            .child(r.input.clone())
-                            .into_any_element(),
-                        None => div()
-                            .ellipsis()
+                    .child(
+                        div()
                             .text_size(px(13.))
                             .font_weight(if active {
                                 FontWeight::MEDIUM
                             } else {
                                 FontWeight::NORMAL
                             })
-                            .text_color(hex(if active { theme.text } else { theme.muted }))
-                            .child(label(ws.name.clone()))
-                            .into_any_element(),
-                    })
+                            .text_color(hex(if open { theme.text } else { theme.muted }))
+                            .child(ROOT_NAME),
+                    )
                     .child(
                         div()
                             .ellipsis()
@@ -283,20 +256,33 @@ impl Root {
                     .map(|k| agent_badge(k, px(18.), theme)),
             )
             .child(
-                icon_button(("close-ws", ws.id), Icon::Close, "Cerrar espacio", theme)
-                    .size(px(20.))
+                div()
+                    .flex()
+                    .flex_none()
                     .invisible()
-                    .group_hover(group, |s| s.visible())
-                    .on_click(cx.listener(move |r, _, w, cx| {
-                        cx.stop_propagation();
-                        r.close_workspace(index, w, cx);
+                    .absolute()
+                    .right(px(6.))
+                    .rounded(px(6.))
+                    .bg(hex(theme.raised))
+                    .group_hover("root-space", |s| s.visible())
+                    .child(
+                        icon_button("root-tab", Icon::Plus, "Nueva terminal en Raíz ⌘N", theme)
+                            .on_click(cx.listener(|r, _, w, cx| {
+                                cx.stop_propagation();
+                                r.open_root(w, cx);
+                            })),
+                    )
+                    .children(space.map(|i| {
+                        icon_button("root-close", Icon::Close, "Cerrar sus pestañas", theme)
+                            .on_click(cx.listener(move |r, _, w, cx| {
+                                cx.stop_propagation();
+                                r.close_workspace(i, w, cx);
+                            }))
                     })),
             )
-            .on_click(cx.listener(move |r, e: &gpui::ClickEvent, w, cx| {
-                if e.click_count() == 2 {
-                    r.begin_rename(index, w, cx);
-                } else if r.rename.is_none() {
-                    r.select_workspace(index, w, cx);
+            .on_click(cx.listener(|r, e: &gpui::ClickEvent, w, cx| {
+                if r.rename.is_none() && !e.is_right_click() {
+                    r.visit_root(w, cx);
                 }
             }))
             .into_any_element()
