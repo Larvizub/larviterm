@@ -1231,6 +1231,15 @@ impl Render for Root {
             .line_height(relative(1.35));
         self.with_actions(root, cx)
             .on_mouse_move(cx.listener(|r, e: &MouseMoveEvent, w, cx| r.on_drag(e, w, cx)))
+            // Con el menú abierto, cualquier tecla lo cierra.
+            .capture_key_down(cx.listener(|r, e: &gpui::KeyDownEvent, w, cx| {
+                if r.terminal_menu.is_some() {
+                    r.close_terminal_menu(w, cx);
+                    if e.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                    }
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|r, _: &MouseUpEvent, _, cx| r.end_drag(cx)),
@@ -1285,6 +1294,8 @@ impl Render for Root {
                     ),
             )
             .children(self.render_project_menu(cx))
+            .children(self.render_terminal_menu(window, cx))
+            .children(self.render_dialog(cx))
             .children(self.palette.as_ref().map(|(p, _)| {
                 div()
                     .absolute()

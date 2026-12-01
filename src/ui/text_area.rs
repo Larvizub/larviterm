@@ -11,6 +11,7 @@ use gpui::{
     px, relative, size,
 };
 
+use super::blink::Blink;
 use super::edit::EditBuffer;
 use crate::theme::{ActiveTheme, alpha, hex};
 
@@ -42,6 +43,7 @@ pub struct TextArea {
     min_height: f32,
     max_height: f32,
     selecting: bool,
+    blink: Blink,
 }
 
 impl EventEmitter<AreaEvent> for TextArea {}
@@ -71,6 +73,7 @@ impl TextArea {
             min_height,
             max_height,
             selecting: false,
+            blink: Blink::default(),
         }
     }
 
@@ -141,6 +144,7 @@ impl TextArea {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.blink.reset();
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         if !matches!(key, "up" | "down") {
@@ -236,6 +240,7 @@ impl TextArea {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus);
+        self.blink.reset();
         self.goal_x = None;
         let i = self.index_at(self.local(event.position));
         match event.click_count {
@@ -312,6 +317,7 @@ impl EntityInputHandler for TextArea {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.blink.reset();
         self.buffer.ime_insert(range, text);
         self.goal_x = None;
         cx.emit(AreaEvent::Changed);
@@ -550,15 +556,19 @@ impl Element for AreaElement {
                 .line
                 .paint(origin, line_height, TextAlign::Left, None, window, cx);
         }
-        let cursor = self.area.update(cx, |a, _| {
+        let cursor = self.area.update(cx, |a, cx| {
+            let mut blink = std::mem::take(&mut a.blink);
+            let visible = blink.visible(focused, |a| &mut a.blink, window, cx);
+            a.blink = blink;
             a.paragraphs = paragraphs;
             a.bounds = bounds;
             a.line_height = line_height;
-            if empty {
+            let at = if empty {
                 Some(Point::default())
             } else {
                 a.cursor_point()
-            }
+            };
+            at.filter(|_| visible)
         });
         if focused
             && selection.is_empty()

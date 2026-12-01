@@ -6,6 +6,7 @@ mod agents;
 mod assets;
 #[cfg(feature = "automation")]
 mod automation;
+mod commands;
 mod config;
 mod editor;
 mod files;
@@ -241,6 +242,7 @@ fn set_menus(cx: &mut App) {
             items: vec![
                 MenuItem::action("Paleta de comandos", TogglePalette),
                 MenuItem::action("Historial de comandos", CommandHistory),
+                MenuItem::action("Comandos guardados", SavedCommands),
                 MenuItem::action("Barra lateral", ToggleSidebar),
                 MenuItem::action("Archivos", ToggleFiles),
                 MenuItem::action("Panel de cambios", ToggleChanges),

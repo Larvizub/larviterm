@@ -42,6 +42,25 @@ resultado y duración; los fallidos se marcan en rojo. Al pasar el ratón se pue
 copiar el comando, copiar la salida o repetirlo. Necesita zsh (la integración se
 carga sola, sin tocar tu `.zshrc`) o fish 4+.
 
+**Comandos guardados.** El clic derecho en la terminal abre un menú con más de 200
+comandos de uso común por categorías (Git, archivos, procesos, red, SSH, Docker,
+Node, Homebrew, macOS…) y los tuyos; ⌥⌘P los busca todos. Un clic lo escribe sin
+ejecutarlo y ▶ (o ⌘ clic) lo ejecuta; con un programa en marcha nunca pulsa Enter.
+«Guardar este comando…» toma el del bloque bajo el ratón o la selección. En
+Configuración → Comandos se crean, editan, ocultan y personalizan; se guardan en
+`~/.config/larviterm/commands.toml`:
+
+```toml
+[[command]]
+name = "Desplegar"
+command = "make deploy ENV={{entorno=pruebas}}"   # se pregunta al usarlo
+category = "Trabajo"
+run = true                                        # se ejecuta al elegirlo
+```
+
+Las categorías de programas que no tienes instalados no salen en el menú. Si un
+programa captura el ratón, ⇧ clic derecho abre el menú.
+
 **Agentes de IA.** Reconoce por su proceso Claude Code, Codex, OpenCode, Gemini
 CLI, Cursor Agent, Copilot CLI, Aider, Amp, Crush, Droid, Qwen Code y Kiro.
 Muestra si trabajan, esperan o te necesitan, su CPU y memoria, y avisa (panel,
@@ -144,6 +163,7 @@ uso, sin escribir contraseñas en la app. Lo gestiona la herramienta oficial `gh
 | ⌘S / ⌃G / ⌘/ | guardar / ir a línea / comentar (en el editor) |
 | ⇧⌘H | historial de sesiones |
 | ⇧⌘G | panel de cambios |
+| ⌥⌘P | comandos guardados |
 | ⌘F | buscar (regex) |
 | ⌘↑ / ⌘↓ | bloque anterior / siguiente |
 | ⌘B | barra lateral |
@@ -191,6 +211,7 @@ LARVITERM_SCRIPT=guion.txt cargo run --features automation   # guiones y captura
 src/layout.rs      árbol de paneles (lógica pura)
 src/projects.rs    accesos directos a carpetas
 src/limits.rs      uso del plan (sesión, semana y contexto)
+src/commands/      biblioteca de comandos y catálogo de fábrica
 src/editor/        texto, historial, resaltado, lectura y guardado
 src/files/         árbol, iconos, marcas de git, búsqueda y operaciones
 src/terminal/      PTY, emulador, bloques, teclado, ratón y dibujo

@@ -170,6 +170,11 @@ pub fn menu_item(
     enabled: bool,
     theme: &Theme,
 ) -> Stateful<Div> {
+    menu_row(id, enabled, theme).child(text.into())
+}
+
+/// Fila de menú sin contenido, para componerlo.
+pub fn menu_row(id: impl Into<ElementId>, enabled: bool, theme: &Theme) -> Stateful<Div> {
     let hover = hex(theme.hover);
     div()
         .id(id)
@@ -182,7 +187,6 @@ pub fn menu_item(
         .text_size(px(12.))
         .text_color(hex(if enabled { theme.text } else { theme.faint }))
         .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
-        .child(text.into())
 }
 
 pub fn menu_separator(theme: &Theme) -> Div {

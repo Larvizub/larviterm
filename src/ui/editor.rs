@@ -12,6 +12,7 @@ use gpui::{
     UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
+use super::blink::Blink;
 use super::components::{Ellipsis, icon, icon_button};
 use super::controls::{Kind, button, field};
 use super::input::{InputEvent, TextInput};
@@ -118,6 +119,7 @@ pub struct EditorView {
     reveal: bool,
     was_dirty: bool,
     highlighting: bool,
+    blink: Blink,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -151,6 +153,7 @@ impl EditorView {
             reveal: false,
             was_dirty: false,
             highlighting: false,
+            blink: Blink::default(),
             _tasks: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -600,6 +603,7 @@ impl EditorView {
             Drag::Char
         };
         self.drag = Some(drag);
+        self.blink.reset();
         cx.notify();
     }
 
@@ -903,6 +907,12 @@ impl EditorView {
             .map_or(font_size * 0.6, |s| s.width);
         let focused = self.focus.is_focused(window);
         let reveal = std::mem::take(&mut self.reveal);
+        let mut blink = std::mem::take(&mut self.blink);
+        if reveal {
+            blink.reset();
+        }
+        let cursor_on = blink.visible(focused, |v: &mut Self| &mut v.blink, window, cx);
+        self.blink = blink;
         let mut frame = Frame {
             line_height,
             ..Default::default()
@@ -1039,7 +1049,7 @@ impl EditorView {
                     }
                 }
             }
-            if line == head.line {
+            if line == head.line && cursor_on {
                 let cursor = Bounds::new(
                     point(x(head.col), top + px(1.)),
                     size(px(2.), line_height - px(2.)),

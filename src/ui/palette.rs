@@ -30,6 +30,8 @@ pub enum Command {
     Font(String),
     /// Abrir una terminal en la carpeta de un proyecto.
     Project(PathBuf),
+    /// Un comando de la biblioteca.
+    Saved(crate::commands::Command),
 }
 
 impl Clone for Command {
@@ -44,6 +46,7 @@ impl Clone for Command {
             Command::CreateBranch(n) => Command::CreateBranch(n.clone()),
             Command::Font(f) => Command::Font(f.clone()),
             Command::Project(p) => Command::Project(p.clone()),
+            Command::Saved(c) => Command::Saved(c.clone()),
         }
     }
 }

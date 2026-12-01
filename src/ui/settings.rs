@@ -7,6 +7,7 @@ use gpui::{
     FontWeight, KeyDownEvent, PromptLevel, SharedString, Stateful, Window, div, prelude::*, px,
 };
 
+use super::commands::{CommandsModel, CommandsPage, PageEvent};
 use super::components::{agent_badge, icon, icon_button};
 use super::controls::{Kind, button, field, picker, segment, segmented, toggle};
 use super::github_model::{GithubModel, LoginState};
@@ -25,6 +26,7 @@ pub enum Section {
     General,
     Appearance,
     Terminal,
+    Commands,
     Agents,
     Git,
     Github,
@@ -33,10 +35,11 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 8] = [
+    const ALL: [Section; 9] = [
         Section::General,
         Section::Appearance,
         Section::Terminal,
+        Section::Commands,
         Section::Agents,
         Section::Git,
         Section::Github,
@@ -49,6 +52,7 @@ impl Section {
             Section::General => "General",
             Section::Appearance => "Apariencia",
             Section::Terminal => "Terminal",
+            Section::Commands => "Comandos",
             Section::Agents => "Agentes",
             Section::Git => "Git",
             Section::Github => "GitHub",
@@ -62,6 +66,7 @@ impl Section {
             Section::General => Icon::Settings,
             Section::Appearance => Icon::Layers,
             Section::Terminal => Icon::Terminal,
+            Section::Commands => Icon::Play,
             Section::Agents => Icon::Agent,
             Section::Git => Icon::Branch,
             Section::Github => Icon::User,
@@ -86,6 +91,7 @@ pub struct SettingsView {
     focus: FocusHandle,
     section: Section,
     github: Entity<GithubModel>,
+    commands: Entity<CommandsPage>,
     shell: Entity<TextInput>,
     name: Entity<TextInput>,
     email: Entity<TextInput>,
@@ -107,8 +113,15 @@ impl SettingsView {
         section: Section,
         github: Entity<GithubModel>,
         installed: Vec<AgentKind>,
+        commands: Entity<CommandsModel>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let commands = cx.new(|cx| CommandsPage::new(commands, cx));
+        cx.subscribe(&commands, |_, _, event, cx| match event {
+            PageEvent::Notice(text) => cx.emit(SettingsEvent::Notice(text.clone())),
+            PageEvent::OpenPath(path) => cx.emit(SettingsEvent::OpenPath(path.clone())),
+        })
+        .detach();
         cx.observe(&github, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<Settings>(|_, cx| cx.notify()).detach();
         github.update(cx, |g, cx| g.refresh(cx));
@@ -150,6 +163,7 @@ impl SettingsView {
             focus: cx.focus_handle(),
             section,
             github,
+            commands,
             shell,
             name,
             email,
@@ -457,7 +471,7 @@ impl SettingsView {
             .child(row("Cursor", "", segmented(theme).children(cursors), theme))
             .child(row(
                 "Cursor parpadeante",
-                "",
+                "En la terminal, el editor y los campos de texto.",
                 self.switch("terminal.cursor_blink", t.cursor_blink, theme, cx),
                 theme,
             ))
@@ -936,6 +950,7 @@ impl SettingsView {
                     ("cmd-down", "Bloque siguiente"),
                     ("cmd-r", "Historial de comandos"),
                     ("cmd-p", "Paleta de comandos"),
+                    ("alt-cmd-p", "Comandos guardados"),
                 ],
             ),
             (
@@ -1046,6 +1061,7 @@ impl Render for SettingsView {
             Section::General => self.general(&config, &theme, cx),
             Section::Appearance => self.appearance(&config, &theme, cx),
             Section::Terminal => self.terminal(&config, &theme, cx),
+            Section::Commands => page().child(self.commands.clone()),
             Section::Agents => self.agents(&config, &theme, cx),
             Section::Git => self.git(&config, &theme, cx),
             Section::Github => self.github(&theme, cx),

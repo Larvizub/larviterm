@@ -9,6 +9,7 @@ use gpui::{
     prelude::*, px, size,
 };
 
+use super::blink::Blink;
 use super::edit::EditBuffer;
 use crate::theme::{ActiveTheme, alpha, hex};
 
@@ -27,6 +28,7 @@ pub struct TextInput {
     placeholder: SharedString,
     layout: Option<ShapedLine>,
     bounds: Option<Bounds<Pixels>>,
+    blink: Blink,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -45,6 +47,7 @@ impl TextInput {
             placeholder: placeholder.into(),
             layout: None,
             bounds: None,
+            blink: Blink::default(),
         }
     }
 
@@ -59,6 +62,7 @@ impl TextInput {
 
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let m = event.keystroke.modifiers;
+        self.blink.reset();
         let b = &mut self.buffer;
         let cursor = b.cursor();
         let len = b.text().len();
@@ -142,6 +146,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus);
+        self.blink.reset();
         if let (Some(layout), Some(bounds)) = (&self.layout, self.bounds) {
             let i = layout.closest_index_for_x(event.position.x - bounds.left());
             let i = i.min(self.buffer.text().len());
@@ -201,6 +206,7 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.blink.reset();
         self.buffer.ime_insert(range, text);
         cx.emit(InputEvent::Changed);
         cx.notify();
@@ -264,6 +270,13 @@ impl Render for TextInput {
                     move |bounds, window, cx| {
                         let theme = cx.theme().clone();
                         let style = window.text_style();
+                        let visible = entity.update(cx, |i, cx| {
+                            let focused = i.focus.is_focused(window);
+                            let mut blink = std::mem::take(&mut i.blink);
+                            let on = blink.visible(focused, |i| &mut i.blink, window, cx);
+                            i.blink = blink;
+                            on
+                        });
                         let this = entity.read(cx);
                         let b = &this.buffer;
                         let empty = b.is_empty();
@@ -319,9 +332,9 @@ impl Render for TextInput {
                                 alpha(theme.accent, 0.28),
                             )
                         };
-                        (line, quads, sel.is_empty() || empty)
+                        (line, quads, sel.is_empty() || empty, visible)
                     },
-                    move |bounds, (line, quad, is_cursor), window, cx| {
+                    move |bounds, (line, quad, is_cursor, visible), window, cx| {
                         let focus = painted.read(cx).focus.clone();
                         window.handle_input(
                             &focus,
@@ -333,7 +346,7 @@ impl Render for TextInput {
                             window.paint_quad(quad.clone());
                         }
                         let _ = line.paint(bounds.origin, bounds.size.height, window, cx);
-                        if is_cursor && focused {
+                        if is_cursor && focused && visible {
                             window.paint_quad(quad);
                         }
                         painted.update(cx, |this, _| {

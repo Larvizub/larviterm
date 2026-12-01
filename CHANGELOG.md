@@ -1,5 +1,13 @@
 # Registro de cambios
 
+## 0.8.0
+
+- Comandos guardados: clic derecho en la terminal (o ⌥⌘P) para elegir entre más de 200 de fábrica, por categorías, y los tuyos. Un clic lo escribe; ▶ o ⌘ clic lo ejecuta.
+- Guarda el comando de un bloque o lo que tengas seleccionado desde el mismo menú, o créalos y edítalos en Configuración → Comandos. También viven en `commands.toml`.
+- Huecos rellenables: `{{rama}}` o `{{puerto=3000}}` se preguntan al usar el comando.
+- El clic derecho abre un menú con copiar, pegar y abrir enlace, en lugar de pegar directamente.
+- El cursor del editor y de los campos de texto parpadea como el de la terminal (Configuración → Terminal).
+
 ## 0.7.0
 
 - Panel de archivos (⇧⌘E): el árbol del proyecto a la derecha, con iconos por tipo de archivo, marcas de git y búsqueda en todo el proyecto.

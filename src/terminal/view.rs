@@ -42,6 +42,23 @@ pub enum PaneEvent {
     Changed,
     /// El programa reclama atención, quizá con un mensaje.
     Attention(Option<String>),
+    /// Clic derecho.
+    Menu {
+        position: Point<Pixels>,
+        selection: Option<String>,
+        /// Comando del bloque bajo el ratón o, si no hay, el último.
+        command: Option<String>,
+        link: Option<String>,
+    },
+}
+
+/// Qué pasó al usar un comando guardado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Used {
+    Written,
+    Ran,
+    /// Se pidió ejecutarlo, pero hay un programa en marcha.
+    Busy,
 }
 
 struct Search {
@@ -539,16 +556,17 @@ impl TerminalView {
                 }
                 self.dragging = true;
             }
-            // Clic derecho: copia si hay selección; si no, pega.
             Button::Right => {
-                if let Some(text) = self.selected_text() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    if let Some(t) = &self.terminal {
-                        t.term.lock().selection = None;
-                    }
-                } else if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    self.paste_text(&text, cx);
-                }
+                let command = self
+                    .hovered_block
+                    .and_then(|id| self.block_command(id))
+                    .or_else(|| self.recent_commands().into_iter().next());
+                cx.emit(PaneEvent::Menu {
+                    position: event.position,
+                    selection: self.selected_text(),
+                    command,
+                    link: self.link_under(event.position).map(|l| l.url.to_string()),
+                });
             }
             _ => {}
         }
@@ -780,6 +798,57 @@ impl TerminalView {
             self.send(vec![0x15], cx);
             self.paste_text(&cmd, cx);
             self.send(b"\r".to_vec(), cx);
+        }
+    }
+
+    /// `true` si el shell espera una orden.
+    fn is_idle(&self) -> bool {
+        let Some(t) = &self.terminal else {
+            return false;
+        };
+        match t.blocks().current() {
+            Some(b) => b.state == BlockState::Editing,
+            // Sin integración solo se sabe qué programa está delante.
+            None => {
+                let name = self.process.command.trim_start_matches('-');
+                self.process.agent.is_none()
+                    && ["zsh", "bash", "fish", "sh", "dash", "ksh", "nu"].contains(&name)
+            }
+        }
+    }
+
+    /// Escribe un comando guardado y, si se pide, lo ejecuta. Nunca pulsa Enter
+    /// dentro de un programa en marcha.
+    pub fn use_command(&mut self, command: &str, run: bool, cx: &mut Context<Self>) -> Used {
+        let idle = self.is_idle();
+        // Sin pegado delimitado, cada salto de línea ejecutaría su línea.
+        let text = if self.mode().contains(TermMode::BRACKETED_PASTE) {
+            command.to_string()
+        } else {
+            command.lines().collect::<Vec<_>>().join("; ")
+        };
+        match (run, idle) {
+            (true, true) => {
+                // Ctrl-U descarta lo que hubiera a medio escribir.
+                self.send(vec![0x15], cx);
+                self.paste_text(&text, cx);
+                self.send(b"\r".to_vec(), cx);
+                Used::Ran
+            }
+            (true, false) => {
+                self.paste_text(&text, cx);
+                Used::Busy
+            }
+            (false, _) => {
+                self.paste_text(&text, cx);
+                Used::Written
+            }
+        }
+    }
+
+    pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+            self.paste_text(&text, cx);
         }
     }
 

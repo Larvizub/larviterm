@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use super::changes::{ChangesEvent, ChangesPanel};
+use super::commands::{CommandsModel, Dialog, TerminalMenu};
 use super::dashboard::{Dashboard, DashboardEvent, UsageEvent, UsageModel};
 use super::diff_view::{DiffEvent, DiffView};
 use super::editor::{EditorEvent, EditorView};
@@ -155,6 +156,9 @@ pub struct Root {
     limits_minute: i64,
     pub(super) palette: Option<(Entity<Palette>, Subscription)>,
     pub(super) rename: Option<Rename>,
+    pub(super) commands: Entity<CommandsModel>,
+    pub(super) terminal_menu: Option<TerminalMenu>,
+    pub(super) dialog: Option<(Dialog, Subscription)>,
     pub(super) area: Bounds<Pixels>,
     pub(super) drag: Option<Drag>,
     pub(super) toast: Option<SharedString>,
@@ -192,6 +196,12 @@ impl Root {
         let changes = cx.new(|cx| ChangesPanel::new(repo.clone(), github.clone(), cx));
         let sessions = cx.new(SessionsPanel::new);
         let files = cx.new(FilesPanel::new);
+        let mut commands_notice = None;
+        let commands = cx.new(|cx| {
+            let (model, notice) = CommandsModel::new(cx);
+            commands_notice = notice;
+            model
+        });
         let (projects, projects_notice) = Projects::load(config::data_dir().join("projects.json"));
         let mut root = Self {
             focus: cx.focus_handle(),
@@ -228,6 +238,9 @@ impl Root {
             limits_minute: 0,
             palette: None,
             rename: None,
+            commands: commands.clone(),
+            terminal_menu: None,
+            dialog: None,
             area: Bounds::default(),
             drag: None,
             toast: None,
@@ -242,7 +255,7 @@ impl Root {
             _subscriptions: Vec::new(),
         };
         root.restore(session, window, cx);
-        if let Some(text) = notice.or(projects_notice) {
+        if let Some(text) = notice.or(projects_notice).or(commands_notice) {
             root.show_toast(text, cx);
         }
 
@@ -530,6 +543,21 @@ impl Root {
                     PaneEvent::Focused => root.on_pane_focused(id, cx),
                     PaneEvent::Exited => root.remove_pane(id, window, cx),
                     PaneEvent::Changed => root.changed(cx),
+                    PaneEvent::Menu {
+                        position,
+                        selection,
+                        command,
+                        link,
+                    } => {
+                        root.terminal_menu = Some(TerminalMenu::new(
+                            id,
+                            *position,
+                            selection.clone(),
+                            command.clone(),
+                            link.clone(),
+                        ));
+                        cx.notify();
+                    }
                     PaneEvent::Attention(message) => {
                         if let Some(text) = message {
                             root.show_toast(text.clone(), cx);
@@ -647,7 +675,11 @@ impl Root {
     }
 
     pub(super) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() || self.rename.is_some() || self.overlay.is_some() {
+        if self.palette.is_some()
+            || self.rename.is_some()
+            || self.overlay.is_some()
+            || self.dialog.is_some()
+        {
             return;
         }
         if let Some(view) = self.active_view() {
@@ -1733,6 +1765,7 @@ impl Root {
             }
             Command::Font(family) => self.store_config("font.family", family, window, cx),
             Command::Project(path) => self.visit_project(&path, window, cx),
+            Command::Saved(c) => self.use_saved(self.active_pane(), &c, false, window, cx),
         }
     }
 
@@ -1758,6 +1791,11 @@ impl Root {
                 Box::new(NewWorkspace),
             ),
             action(Icon::Folder, "Abrir un proyecto…", Box::new(OpenProject)),
+            action(
+                Icon::Terminal,
+                "Comandos guardados…",
+                Box::new(SavedCommands),
+            ),
             action(
                 Icon::Plus,
                 "Añadir carpeta a proyectos…",
@@ -2004,7 +2042,8 @@ impl Root {
         }
         let (github, installed) = (self.github.clone(), self.installed_agents.clone());
         let section = section.unwrap_or(Section::General);
-        let view = cx.new(|cx| SettingsView::new(section, github, installed, cx));
+        let commands = self.commands.clone();
+        let view = cx.new(|cx| SettingsView::new(section, github, installed, commands, cx));
         let subscription =
             cx.subscribe_in(&view, window, |root, _, event, window, cx| match event {
                 SettingsEvent::Close => root.close_overlay(window, cx),
@@ -2605,6 +2644,7 @@ impl Root {
             AddProject => |r, w, cx| r.choose_project_folder(cx);
             AddCurrentProject => |r, w, cx| r.add_current_folder(cx);
             OpenProject => |r, w, cx| r.pick_project(w, cx);
+            SavedCommands => |r, w, cx| r.pick_command(w, cx);
             NewTab => |r, w, cx| r.new_tab(w, cx);
             CloseTab => |r, w, cx| r.close_tab(r.workspace().tab().id, w, cx);
             NextTab => |r, w, cx| {

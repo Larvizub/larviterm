@@ -1,5 +1,7 @@
+pub mod blink;
 pub mod changes;
 pub mod chrome;
+pub mod commands;
 pub mod components;
 pub mod controls;
 pub mod dashboard;
