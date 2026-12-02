@@ -223,9 +223,11 @@ mod tests {
 
     #[test]
     fn plain_text_goes_to_the_input_method() {
-        for k in ["a", "shift-a", "ñ", "alt-2", "space"] {
+        for k in ["a", "shift-a", "ñ", "space"] {
             assert_eq!(esc(k, N), None, "{k}");
         }
+        // ⌥2 escribe un carácter en macOS; en Windows eso es AltGr.
+        assert_eq!(esc("alt-2", N).is_none(), cfg!(target_os = "macos"));
     }
 
     #[test]
@@ -284,7 +286,9 @@ mod tests {
     fn option_as_meta() {
         let k = Keystroke::parse("alt-f").unwrap();
         assert_eq!(to_escape(&k, N, true).unwrap(), b"\x1bf");
-        assert_eq!(to_escape(&k, N, false), None);
+        // En Windows Alt no compone caracteres: siempre es Meta.
+        let plain = to_escape(&k, N, false);
+        assert_eq!(plain.is_some(), cfg!(windows));
     }
 
     #[test]

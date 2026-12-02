@@ -84,7 +84,7 @@ impl Projects {
     /// Añade una carpeta. Devuelve `false` si ya estaba.
     pub fn add(&mut self, path: &Path) -> std::io::Result<bool> {
         // La ruta real evita duplicados por enlaces, `..` o una barra final.
-        let path = path.canonicalize()?;
+        let path = crate::platform::canonicalize(path)?;
         if !path.is_dir() {
             return Err(std::io::Error::other("no es una carpeta"));
         }
@@ -205,7 +205,7 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, PathBuf, Projects) {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = crate::platform::canonicalize(dir.path()).unwrap();
         for d in ["uno", "dos/sub", "tres ñ"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }

@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(Settings::resolve_font("Menlo", &installed), "Menlo");
         assert_eq!(
             Settings::resolve_font("No existe", &["Arial".into()]),
-            "Menlo"
+            if cfg!(windows) { "Consolas" } else { "Menlo" }
         );
     }
 }

@@ -179,7 +179,7 @@ pub fn read(dir: &Path) -> Snapshot {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+        let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
             continue;
         };
         if !name.starts_with("claude-") {
@@ -357,7 +357,12 @@ pub fn read_codex(root: &Path) -> Option<Limits> {
         .into_iter()
         .filter_map(|e| e.ok())
         .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.into_path())))
+        .filter_map(|e| {
+            Some((
+                std::fs::metadata(e.path()).ok()?.modified().ok()?,
+                e.into_path(),
+            ))
+        })
         .max()?;
     let mut file = std::fs::File::open(newest.1).ok()?;
     let len = file.metadata().ok()?.len();

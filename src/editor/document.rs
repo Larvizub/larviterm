@@ -195,7 +195,7 @@ pub fn encode(text: &str, eol: Eol, encoding: Encoding) -> Result<Vec<u8>, Strin
 /// Guarda de forma que un corte a medias no deje el archivo a medias.
 pub fn save(path: &Path, bytes: &[u8]) -> std::io::Result<Option<Stamp>> {
     // Un enlace se sigue: se guarda el archivo al que apunta.
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let target = crate::platform::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let exists = std::fs::metadata(&target).ok();
     if exists
         .as_ref()
@@ -269,7 +269,7 @@ mod tests {
 
     fn dir() -> (tempfile::TempDir, PathBuf) {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().canonicalize().unwrap();
+        let p = crate::platform::canonicalize(d.path()).unwrap();
         (d, p)
     }
 

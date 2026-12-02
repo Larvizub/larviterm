@@ -143,7 +143,7 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, PathBuf) {
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
+        let root = crate::platform::canonicalize(d.path()).unwrap();
         for dir in ["src/ui", "Docs", ".git", "a vacío"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }

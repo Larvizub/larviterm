@@ -82,7 +82,7 @@ impl Store {
 
     fn init(conn: Connection) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        enable_wal(&conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
@@ -239,6 +239,23 @@ impl Store {
         tx.commit()?;
         self.set_meta("pricing", &fingerprint)?;
         Ok(true)
+    }
+}
+
+/// Pasa la base a WAL. Hace falta tenerla en exclusiva y SQLite no espera por
+/// ella: si otra ventana la está abriendo a la vez, se reintenta.
+pub fn enable_wal(conn: &Connection) -> rusqlite::Result<()> {
+    let mut tries = 0;
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy && tries < 50 =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            other => return other,
+        }
     }
 }
 

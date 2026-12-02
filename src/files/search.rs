@@ -169,12 +169,14 @@ mod tests {
     #[test]
     fn index_respects_gitignore_or_skips_heavy_folders() {
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
+        let root = crate::platform::canonicalize(d.path()).unwrap();
         for f in ["a.rs", "node_modules/x.js", "src/ñ.rs"] {
             std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
             std::fs::write(root.join(f), "").unwrap();
         }
-        assert_eq!(index(&root), ["a.rs", "src/ñ.rs"]);
+        let slash =
+            |v: Vec<String>| -> Vec<String> { v.iter().map(|p| p.replace('\\', "/")).collect() };
+        assert_eq!(slash(index(&root)), ["a.rs", "src/ñ.rs"]);
         Git::init(&root).unwrap();
         std::fs::write(root.join(".gitignore"), "a.rs\n").unwrap();
         let found = index(&root);

@@ -359,7 +359,7 @@ pub mod testing {
     impl Repo {
         pub fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
+            let root = crate::platform::canonicalize(dir.path()).unwrap();
             let git = Git {
                 root: root.clone(),
                 extra_env: isolated(),
@@ -370,7 +370,7 @@ pub mod testing {
 
         pub fn clone_of(origin: &Path) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
+            let root = crate::platform::canonicalize(dir.path()).unwrap();
             let git = Git {
                 root,
                 extra_env: isolated(),

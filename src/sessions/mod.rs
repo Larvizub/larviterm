@@ -372,7 +372,11 @@ pub fn index_all(store: &mut Store, sources: &Sources, progress: impl Fn(f32)) -
             {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else { continue };
+            // Del archivo y no de la carpeta: en Windows la entrada de la carpeta
+            // no se actualiza mientras el agente lo tiene abierto escribiendo.
+            let Ok(meta) = std::fs::metadata(path) else {
+                continue;
+            };
             if !meta.is_file() {
                 continue;
             }

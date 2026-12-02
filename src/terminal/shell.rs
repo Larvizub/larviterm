@@ -160,6 +160,7 @@ pub fn install_integration(data_dir: &Path) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn zsh_gets_integration_and_others_do_not() {
         let dir = Path::new("/data/shell");

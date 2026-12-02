@@ -43,6 +43,25 @@ pub fn which(program: &OsStr) -> Option<std::path::PathBuf> {
     })
 }
 
+/// Ruta real (sin enlaces, `..` ni barra final). En Windows, sin el prefijo
+/// `\\?\` que añade `canonicalize`: las rutas del shell y de git no lo llevan.
+pub fn canonicalize(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    Ok(strip_verbatim(real))
+}
+
+fn strip_verbatim(path: std::path::PathBuf) -> std::path::PathBuf {
+    let text = path.to_string_lossy();
+    let plain = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        Some(format!(r"\\{rest}"))
+    } else {
+        text.strip_prefix(r"\\?\")
+            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+            .map(str::to_string)
+    };
+    plain.map_or(path, Into::into)
+}
+
 /// Nombre del gestor de archivos del sistema, para los menús.
 pub const FILE_MANAGER: &str = if cfg!(windows) {
     "el Explorador"
@@ -232,6 +251,15 @@ mod win {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn verbatim_prefix_is_removed() {
+        use std::path::PathBuf;
+        let strip = |p: &str| super::strip_verbatim(PathBuf::from(p));
+        assert_eq!(strip(r"\\?\C:\Users\a"), PathBuf::from(r"C:\Users\a"));
+        assert_eq!(strip(r"\\?\UNC\srv\share"), PathBuf::from(r"\\srv\share"));
+        assert_eq!(strip("/Users/a"), PathBuf::from("/Users/a"));
+    }
+
     /// Prueba manual: deja un archivo en la papelera.
     /// `cargo test trash_moves -- --ignored`
     #[test]

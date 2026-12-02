@@ -212,7 +212,11 @@ pub fn index_all(
             if entry.path().extension().is_none_or(|e| e != "jsonl") {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else { continue };
+            // Del archivo y no de la carpeta: en Windows la entrada de la carpeta
+            // no se actualiza mientras el agente lo tiene abierto escribiendo.
+            let Ok(meta) = std::fs::metadata(entry.path()) else {
+                continue;
+            };
             if !meta.is_file() {
                 continue;
             }
