@@ -81,8 +81,11 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          Copy-Item conpty/runtimes/win-x64/native/conpty.dll target/debug/deps/
-          Copy-Item conpty/build/native/runtimes/x64/OpenConsole.exe target/debug/deps/
+          # conpty.dll se busca también en el PATH, y OpenConsole.exe junto a ella.
+          $bin = New-Item -ItemType Directory -Force (Join-Path $PWD "conpty-bin")
+          Copy-Item (Join-Path $PWD "conpty\runtimes\win-x64\native\conpty.dll") -Destination $bin
+          Copy-Item (Join-Path $PWD "conpty\build\native\runtimes\x64\OpenConsole.exe") -Destination $bin
+          $env:PATH = "$bin;$env:PATH"
           cargo test --locked -- --ignored powershell_integration --nocapture
 
       - name: Subir a la versión

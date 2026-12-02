@@ -994,6 +994,17 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(editing(&t), "no llegó la marca del prompt:\n{}", screen(&t));
+        // Qué consola atiende el panel: la incluida o la del sistema.
+        let consoles: Vec<String> =
+            crate::agents::process::group_members(std::process::id() as i32)
+                .into_iter()
+                .filter_map(crate::agents::process::info)
+                .filter_map(|p| p.args.into_iter().next())
+                .filter(|a| {
+                    a.to_lowercase().contains("console") || a.to_lowercase().contains("conhost")
+                })
+                .collect();
+        eprintln!("Consola del panel: {consoles:?}");
         std::thread::sleep(Duration::from_millis(300));
         t.write("echo 'añ ok'; cmd /c exit 3\r".to_string().into_bytes());
         while !t
