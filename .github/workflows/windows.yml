@@ -1,5 +1,5 @@
 # Compila Larviterm para Windows, pasa las pruebas y, al publicar una versión,
-# le añade el zip.
+# le añade el instalador y el zip portátil.
 name: Windows
 
 on:
@@ -62,11 +62,46 @@ jobs:
           Compress-Archive -Path $dir -DestinationPath "dist/$name.zip"
           "ZIP=dist/$name.zip" >> $env:GITHUB_ENV
           "ZIP_NAME=$name" >> $env:GITHUB_ENV
+          "APP_DIR=$dir" >> $env:GITHUB_ENV
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Instalador
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          $numeric = ($env:VERSION -split '-')[0]
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DNumericVersion=$numeric" `
+            "/DSourceDir=$((Resolve-Path $env:APP_DIR).Path)" `
+            "/DOutputDir=$((Resolve-Path dist).Path)" installer\larviterm.iss
+          if ($LASTEXITCODE) { throw "ISCC terminó con $LASTEXITCODE" }
+          "SETUP=dist/${env:ZIP_NAME}-setup.exe" >> $env:GITHUB_ENV
+
+      - name: Probar el instalador
+        shell: pwsh
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Larviterm"
+          Start-Process $env:SETUP -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          foreach ($f in 'Larviterm.exe', 'conpty.dll', 'OpenConsole.exe', 'unins000.exe') {
+            if (-not (Test-Path "$app\$f")) { throw "El instalador no dejó $f en $app" }
+          }
+          $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Larviterm.lnk"
+          if (-not (Test-Path $menu)) { throw "Falta el acceso del menú Inicio" }
+          # El desinstalador se relanza desde una copia temporal: no basta con -Wait.
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          $limit = (Get-Date).AddSeconds(60)
+          while ((Test-Path "$app\Larviterm.exe") -and (Get-Date) -lt $limit) { Start-Sleep -Seconds 1 }
+          if (Test-Path "$app\Larviterm.exe") { throw "No se desinstaló" }
+          "Instalar y desinstalar: bien"
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ZIP_NAME }}
-          path: ${{ env.ZIP }}
+          path: |
+            ${{ env.SETUP }}
+            ${{ env.ZIP }}
 
       - name: Pruebas
         run: cargo test --locked
@@ -92,4 +127,4 @@ jobs:
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" "${{ env.ZIP }}" --clobber
+        run: gh release upload "${{ github.event.release.tag_name }}" "${{ env.SETUP }}" "${{ env.ZIP }}" --clobber

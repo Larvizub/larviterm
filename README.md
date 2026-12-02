@@ -25,18 +25,24 @@ para distribuir la app hay que firmarla con un Developer ID y notarizarla.
 
 ### Windows (en pruebas)
 
-Descarga `Larviterm-<versión>-windows-x64.zip` de
-[Releases](https://github.com/Larvizub/larviterm/releases), descomprímelo donde
-quieras y abre `Larviterm.exe`. Necesita Windows 10 (1809) o posterior, de 64 bits.
-Deja `conpty.dll` y `OpenConsole.exe` junto al ejecutable: son la consola de Windows
-Terminal, más nueva que la del sistema.
+Descarga `Larviterm-<versión>-windows-x64-setup.exe` de
+[Releases](https://github.com/Larvizub/larviterm/releases) y ábrelo: se instala
+para tu usuario, sin pedir permisos de administrador, y deja Larviterm en el menú
+Inicio (y en el Escritorio, si lo eliges). Se desinstala desde Configuración →
+Aplicaciones; tu configuración y tus datos se conservan. Necesita Windows 10 (1809)
+o posterior, de 64 bits.
 
-El ejecutable no está firmado, así que SmartScreen avisará la primera vez («Más
+El instalador no está firmado, así que SmartScreen avisará la primera vez («Más
 información» → «Ejecutar de todas formas»).
+
+También hay un `.zip` portátil: se descomprime entero y se abre `Larviterm.exe`,
+dejando `conpty.dll` y `OpenConsole.exe` a su lado (son la consola de Windows
+Terminal, más nueva que la del sistema).
 
 Para compilarla: Rust (`rustup`), Visual Studio Build Tools con el SDK de Windows
 (trae `fxc.exe`, que compila los shaders) y `cargo build --release`. La compilación
-para Windows está en `.github/workflows/windows.yml`.
+para Windows y el instalador (Inno Setup, `installer/larviterm.iss`) están en
+`.github/workflows/windows.yml`.
 
 En Windows:
 
