@@ -325,6 +325,7 @@ impl SettingsView {
             div()
                 .id(id)
                 .flex_1()
+                .min_w(px(130.))
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -371,7 +372,14 @@ impl SettingsView {
         });
         let family = Settings::get(cx).font_family.clone();
         page()
-            .child(div().flex().gap(px(10.)).pb(px(8.)).children(cards))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .pb(px(8.))
+                    .children(cards),
+            )
             .child(row(
                 "Fuente",
                 "Se recomienda una Nerd Font para ver los iconos del prompt.",

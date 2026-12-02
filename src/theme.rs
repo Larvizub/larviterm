@@ -38,7 +38,7 @@ pub struct Theme {
 
 impl Global for Theme {}
 
-pub const THEMES: [Theme; 3] = [LARVA, MEDIANOCHE, PAPEL];
+pub const THEMES: [Theme; 7] = [LARVA, MEDIANOCHE, PAPEL, CLAUDE, CODEX, OPENCODE, KIMI];
 
 const LARVA: Theme = Theme {
     id: "larva",
@@ -122,6 +122,122 @@ const PAPEL: Theme = Theme {
     ],
     series: [0xd5633c, 0x2a73cf, 0x0b8a63, 0xa97000, 0xc23d70, 0x6f5fd6],
     heat: [0xe6eae2, 0xc3dba9, 0x93bd69, 0x659a38, 0x3f7d17],
+};
+
+/// Grises cálidos y el naranja de Claude.
+const CLAUDE: Theme = Theme {
+    id: "claude",
+    name: "Claude",
+    is_dark: true,
+    backdrop: 0x1a1918,
+    surface: 0x262624,
+    raised: 0x30302e,
+    hover: 0x3a3936,
+    border: 0x34332f,
+    border_strong: 0x4d4b45,
+    text: 0xfaf9f5,
+    muted: 0xb7b5a9,
+    faint: 0x85837a,
+    accent: 0xd97757,
+    on_accent: 0x1f0d06,
+    good: 0x4eba65,
+    warning: 0xffc107,
+    critical: 0xff6b80,
+    term_fg: 0xece9e0,
+    cursor: 0xd97757,
+    ansi: [
+        0x3d3c38, 0xff6b80, 0x4eba65, 0xe6b450, 0x8a9cf7, 0xd291bc, 0x6fc2c0, 0xc2c0b6, 0x6b6964,
+        0xff8a9a, 0x74cf86, 0xf2c86e, 0xb1b9f9, 0xe2aed0, 0x8fd6d4, 0xfaf9f5,
+    ],
+    series: [0xd97757, 0x3987e5, 0x199e70, 0xc98500, 0xd55181, 0x9085e9],
+    heat: [0x2e2c2a, 0x4a3127, 0x7a4532, 0xab5e43, 0xd97757],
+};
+
+/// Negro neutro con el azul de Codex.
+const CODEX: Theme = Theme {
+    id: "codex",
+    name: "Codex",
+    is_dark: true,
+    backdrop: 0x0b0b0b,
+    surface: 0x151515,
+    raised: 0x1f1f1f,
+    hover: 0x292929,
+    border: 0x262626,
+    border_strong: 0x3d3d3d,
+    text: 0xededed,
+    muted: 0xa3a3a3,
+    faint: 0x6e6e6e,
+    accent: 0x339cff,
+    on_accent: 0x04172b,
+    good: 0x40c977,
+    warning: 0xf5b041,
+    critical: 0xf06a6a,
+    term_fg: 0xe3e3e3,
+    cursor: 0x339cff,
+    ansi: [
+        0x3a3a3a, 0xf06a6a, 0x40c977, 0xe5c25a, 0x339cff, 0xc586f0, 0x3ec8d6, 0xcfcfcf, 0x6b6b6b,
+        0xff8a8a, 0x6ee29a, 0xf5d77a, 0x6bb8ff, 0xd9a8f7, 0x74dce6, 0xf7f7f7,
+    ],
+    series: [0xd97757, 0x3987e5, 0x199e70, 0xc98500, 0xd55181, 0x9085e9],
+    heat: [0x1c1f24, 0x14304f, 0x1c4f85, 0x2876c4, 0x339cff],
+};
+
+/// Tema por defecto de OpenCode ("opencode", variante oscura).
+const OPENCODE: Theme = Theme {
+    id: "opencode",
+    name: "OpenCode",
+    is_dark: true,
+    backdrop: 0x050505,
+    surface: 0x0a0a0a,
+    raised: 0x141414,
+    hover: 0x1e1e1e,
+    border: 0x2a2a2a,
+    border_strong: 0x484848,
+    text: 0xeeeeee,
+    muted: 0x808080,
+    faint: 0x606060,
+    accent: 0xfab283,
+    on_accent: 0x2a1405,
+    good: 0x7fd88f,
+    warning: 0xf5a742,
+    critical: 0xe06c75,
+    term_fg: 0xeeeeee,
+    cursor: 0xfab283,
+    ansi: [
+        0x3c3c3c, 0xe06c75, 0x7fd88f, 0xe5c07b, 0x5c9cf5, 0x9d7cd8, 0x56b6c2, 0xcccccc, 0x606060,
+        0xf08890, 0x9be8a8, 0xf0d39a, 0x82b6f8, 0xb89ae6, 0x7bcbd4, 0xeeeeee,
+    ],
+    series: [0xd97757, 0x3987e5, 0x199e70, 0xc98500, 0xd55181, 0x9085e9],
+    heat: [0x1a1612, 0x3d2c20, 0x7a5638, 0xb8845c, 0xfab283],
+};
+
+/// Negro azulado con el azul de Kimi.
+const KIMI: Theme = Theme {
+    id: "kimi",
+    name: "Kimi",
+    is_dark: true,
+    backdrop: 0x08090b,
+    surface: 0x0f1114,
+    raised: 0x171a1f,
+    hover: 0x20242b,
+    border: 0x1e2228,
+    border_strong: 0x363c46,
+    text: 0xeceef2,
+    muted: 0x9aa0ab,
+    faint: 0x676d78,
+    accent: 0x4a9dff,
+    on_accent: 0x03152b,
+    good: 0x3fc98a,
+    warning: 0xf2b13d,
+    critical: 0xf2685f,
+    term_fg: 0xe2e5ea,
+    cursor: 0x4a9dff,
+    ansi: [
+        0x3a3f48, 0xf2685f, 0x5fd38d, 0xe9c35e, 0x4a9dff, 0xb48cf2, 0x4fcbd6, 0xc9cdd4, 0x6b717c,
+        0xff8a82, 0x86e3a9, 0xf6d782, 0x7ab8ff, 0xcdaefa, 0x7adde6, 0xf4f6f9,
+    ],
+    series: [0xd97757, 0x3987e5, 0x199e70, 0xc98500, 0xd55181, 0x9085e9],
+    heat: [0x161b23, 0x15304f, 0x1f5590, 0x3279d0, 0x4a9dff],
 };
 
 impl Theme {

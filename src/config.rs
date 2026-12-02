@@ -184,7 +184,7 @@ impl Default for AgentsConfig {
 pub const TEMPLATE: &str = r#"# Configuración de Larviterm. Los cambios se aplican con «Recargar configuración»
 # (paleta de comandos, o ⌘⇧, en macOS).
 
-# Temas: "larva", "medianoche", "papel"
+# Temas: "larva", "medianoche", "papel", "claude", "codex", "opencode", "kimi"
 theme = "larva"
 
 [font]
