@@ -75,3 +75,11 @@ Name: "{autodesktop}\Larviterm"; Filename: "{app}\Larviterm.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\Larviterm.exe"; Description: "{cm:LaunchProgram,Larviterm}"; Flags: nowait postinstall skipifsilent
+; Al actualizar desde la propia app (en silencio, con /relanzar=si), se vuelve a abrir.
+Filename: "{app}\Larviterm.exe"; Flags: nowait runasoriginaluser; Check: Relanzar
+
+[Code]
+function Relanzar(): Boolean;
+begin
+  Result := ExpandConstant('{param:relanzar|no}') = 'si';
+end;

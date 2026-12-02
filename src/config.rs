@@ -18,6 +18,7 @@ pub struct Config {
     pub terminal: TerminalConfig,
     pub agents: AgentsConfig,
     pub git: GitConfig,
+    pub updates: UpdatesConfig,
     /// Precios por millón de tokens, por modelo.
     pub pricing: BTreeMap<String, Price>,
 }
@@ -74,6 +75,24 @@ pub struct GitConfig {
     pub confirm_main_push: bool,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdatesConfig {
+    /// Buscar versiones nuevas al abrir la app y una vez al día.
+    pub check: bool,
+    /// Incluir las versiones de prueba. Sin valor: sí si la instalada es una.
+    pub betas: Option<bool>,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self {
+            check: true,
+            betas: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CursorKind {
@@ -101,6 +120,7 @@ impl Default for Config {
             terminal: TerminalConfig::default(),
             agents: AgentsConfig::default(),
             git: GitConfig::default(),
+            updates: UpdatesConfig::default(),
             pricing: BTreeMap::new(),
         }
     }
@@ -196,6 +216,10 @@ index_sessions = true   # índice local del historial de sesiones; false lo borr
 auto_fetch = false        # consultar el remoto cada 5 minutos
 ai_messages = true        # botón para redactar el mensaje con tu agente
 confirm_main_push = false # preguntar antes de subir a main o master
+
+[updates]
+check = true      # buscar versiones nuevas al abrir y una vez al día (solo consulta GitHub)
+# betas = true    # incluir versiones de prueba; sin valor, sí si la instalada es una beta
 
 # Precios por millón de tokens (USD) para modelos que la app no conozca:
 # [pricing."mi-modelo"]

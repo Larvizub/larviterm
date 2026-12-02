@@ -23,6 +23,7 @@ mod sessions;
 mod terminal;
 mod theme;
 mod ui;
+mod update;
 mod usage;
 
 use gpui::{

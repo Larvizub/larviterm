@@ -15,6 +15,8 @@ use super::label::label;
 use super::limits::{
     context_text, level, meter, now_ms, percent, session_note, stale_note, tooltip_lines, week_note,
 };
+use super::settings::Section;
+use super::updates::Phase;
 use super::workspace::{GAP, Overlay, ROOT_NAME, Root, Side};
 use crate::agents::{AgentKind, AgentState, LiveAgent};
 use crate::assets::Icon;
@@ -154,7 +156,44 @@ impl Root {
                         )
                     }),
             )
+            .children(self.render_update(&theme, cx))
             .child(self.render_usage(&theme, cx))
+    }
+
+    /// Aviso de una versión nueva: lleva a Configuración → Acerca de.
+    fn render_update(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = match &self.updater.read(cx).phase {
+            Phase::Available(r) | Phase::Manual(r, _) => {
+                format!("Larviterm {} disponible", r.version)
+            }
+            Phase::Downloading(r, f) => format!("Descargando {} · {:.0} %", r.version, f * 100.0),
+            Phase::Ready(r) => format!("Reinicia para usar la {}", r.version),
+            _ => return None,
+        };
+        Some(
+            div()
+                .id("update-card")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .mx(px(8.))
+                .mt(px(6.))
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(8.))
+                .bg(alpha(theme.accent, 0.12))
+                .cursor_pointer()
+                .hover(|s| s.bg(alpha(theme.accent, 0.2)))
+                .text_size(px(12.))
+                .text_color(hex(theme.text))
+                .child(icon(Icon::Download, 13., hex(theme.accent)))
+                .child(div().flex_1().min_w_0().ellipsis().child(text))
+                .on_click(cx.listener(|root, _, window, cx| {
+                    root.open_settings(Some(Section::About), window, cx)
+                }))
+                .into_any_element(),
+        )
     }
 
     /// Fila de Raíz: la terminal de siempre, fuera de los proyectos.

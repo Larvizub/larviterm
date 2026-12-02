@@ -1,5 +1,8 @@
 # Compila Larviterm para Windows, pasa las pruebas y, al publicar una versión,
-# le añade el instalador y el zip portátil.
+# le añade el instalador y el zip portátil, firmados para las actualizaciones.
+#
+# Si GitHub no lanzara este flujo al publicar, se puede lanzar a mano sobre la
+# etiqueta:  gh workflow run windows.yml --ref v1.2.3 -f publicar=true
 name: Windows
 
 on:
@@ -9,11 +12,18 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      publicar:
+        description: Subir los archivos a la versión de la etiqueta elegida
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 env:
+  # La versión a la que se suben los archivos (vacía: no se suben).
+  TAG: ${{ github.event.release.tag_name || (inputs.publicar && github.ref_type == 'tag' && github.ref_name) || '' }}
   # conpty.dll y OpenConsole.exe de Windows Terminal (licencia MIT): más nuevos
   # que la consola que trae Windows 10.
   CONPTY_VERSION: 1.25.261109001
@@ -96,12 +106,28 @@ jobs:
           if (Test-Path "$app\Larviterm.exe") { throw "No se desinstaló" }
           "Instalar y desinstalar: bien"
 
+      # La app solo instala lo firmado con la clave del proyecto. Se firma
+      # siempre (menos en los PR, que no ven el secreto) para notar pronto si
+      # la clave no corresponde con la de la app.
+      - name: Firmar
+        if: github.event_name != 'pull_request'
+        env:
+          LARVITERM_CLAVE_FIRMA: ${{ secrets.LARVITERM_CLAVE_FIRMA }}
+        run: |
+          # Sin la clave solo se avisa, salvo al publicar: ahí es imprescindible.
+          if (-not $env:LARVITERM_CLAVE_FIRMA -and -not $env:TAG) {
+            "::warning::Falta el secreto LARVITERM_CLAVE_FIRMA: no se firma."
+            exit 0
+          }
+          cargo run --release --locked --example firmar -- firmar "${{ env.SETUP }}" "${{ env.ZIP }}"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ZIP_NAME }}
           path: |
             ${{ env.SETUP }}
             ${{ env.ZIP }}
+            dist/*.sig
 
       - name: Pruebas
         run: cargo test --locked
@@ -124,7 +150,7 @@ jobs:
           cargo test --locked -- --ignored powershell_integration --nocapture
 
       - name: Subir a la versión
-        if: github.event_name == 'release'
+        if: env.TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" "${{ env.SETUP }}" "${{ env.ZIP }}" --clobber
+        run: gh release upload "${{ env.TAG }}" "${{ env.SETUP }}" "${{ env.SETUP }}.sig" "${{ env.ZIP }}" "${{ env.ZIP }}.sig" --clobber

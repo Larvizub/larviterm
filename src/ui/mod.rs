@@ -19,4 +19,5 @@ pub mod repo_model;
 pub mod sessions;
 pub mod settings;
 pub mod text_area;
+pub mod updates;
 pub mod workspace;

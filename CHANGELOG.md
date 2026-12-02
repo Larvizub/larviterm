@@ -2,6 +2,8 @@
 
 ## 0.11.0
 
+- Actualizaciones desde la propia app: al abrirse y una vez al día busca en GitHub una versión nueva, la anuncia en la barra lateral y, en Configuración → Acerca de, muestra sus novedades, la descarga, comprueba su firma y la instala al reiniciar. En macOS sustituye la app; en Windows usa el instalador. Se puede desactivar, y elegir si cuentan las betas.
+
 - Versión para Windows (en pruebas): la terminal usa ConPTY, PowerShell es el shell por defecto y sus bloques de comandos funcionan como en zsh.
 - En Windows los atajos siguen a Windows Terminal (Ctrl+Mayús o Alt) para no quitarle Ctrl a los programas, y ninguno usa Ctrl+Alt, que es AltGr en los teclados en español.
 - Barra de título propia en Windows, con sus botones de minimizar, maximizar y cerrar, y que se puede arrastrar y encajar en los bordes.

@@ -12,6 +12,7 @@ use super::components::{agent_badge, icon, icon_button};
 use super::controls::{Kind, button, field, picker, segment, segmented, toggle};
 use super::github_model::{GithubModel, LoginState};
 use super::input::{InputEvent, TextInput};
+use super::updates::{Phase, Updater};
 use crate::agents::AgentKind;
 use crate::assets::Icon;
 use crate::config::{self, Config, CursorKind, Settings};
@@ -84,6 +85,8 @@ pub enum SettingsEvent {
     /// Escribe un comando en el panel activo, sin ejecutarlo.
     Suggest(String),
     Notice(SharedString),
+    /// Salir para instalar la actualización preparada.
+    RestartToUpdate,
 }
 
 pub struct SettingsView {
@@ -96,6 +99,7 @@ pub struct SettingsView {
     email: Entity<TextInput>,
     identity: Identity,
     installed: Vec<AgentKind>,
+    updater: Entity<Updater>,
     error: Option<SharedString>,
 }
 
@@ -113,9 +117,11 @@ impl SettingsView {
         github: Entity<GithubModel>,
         installed: Vec<AgentKind>,
         commands: Entity<CommandsModel>,
+        updater: Entity<Updater>,
         cx: &mut Context<Self>,
     ) -> Self {
         let commands = cx.new(|cx| CommandsPage::new(commands, cx));
+        cx.observe(&updater, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&commands, |_, _, event, cx| match event {
             PageEvent::Notice(text) => cx.emit(SettingsEvent::Notice(text.clone())),
             PageEvent::OpenPath(path) => cx.emit(SettingsEvent::OpenPath(path.clone())),
@@ -168,6 +174,7 @@ impl SettingsView {
             email,
             identity: Identity::default(),
             installed,
+            updater,
             error: None,
         }
     }
@@ -1050,7 +1057,7 @@ impl SettingsView {
         page()
             .child(row(
                 concat!("Larviterm ", env!("CARGO_PKG_VERSION")),
-                "Terminal nativa para macOS.",
+                "Terminal nativa para macOS y Windows.",
                 button(
                     "data",
                     "Abrir carpeta de datos",
@@ -1063,7 +1070,169 @@ impl SettingsView {
                 ),
                 theme,
             ))
+            .child(self.updates(theme, cx))
+            .child(heading("Historial de cambios", theme))
             .children(changes)
+    }
+
+    /// Estado de la actualización, sus novedades y cuándo buscarlas.
+    fn updates(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let updater = self.updater.read(cx);
+        let phase = updater.phase.clone();
+        let checked = updater.checked_ms.and_then(|ms| {
+            let at = chrono::DateTime::from_timestamp_millis(ms)?.with_timezone(&chrono::Local);
+            Some(format!("Comprobado a las {}.", at.format("%H:%M")))
+        });
+        let busy = updater.busy();
+        let check = |label: &'static str, cx: &mut Context<Self>| {
+            button("update-check", label, Kind::Secondary, !busy, theme).when(!busy, |b| {
+                b.on_click(cx.listener(|v, _, _, cx| {
+                    v.updater.update(cx, |u, cx| u.check(true, cx));
+                }))
+            })
+        };
+        let (title, detail, action): (SharedString, SharedString, AnyElement) = match &phase {
+            Phase::Idle => (
+                "Actualizaciones".into(),
+                checked.unwrap_or_default().into(),
+                check("Buscar ahora", cx).into_any_element(),
+            ),
+            Phase::Checking => (
+                "Buscando versiones nuevas…".into(),
+                "".into(),
+                check("Buscar ahora", cx).into_any_element(),
+            ),
+            Phase::UpToDate => (
+                "Estás al día".into(),
+                checked.unwrap_or_default().into(),
+                check("Buscar ahora", cx).into_any_element(),
+            ),
+            Phase::Available(r) => (
+                format!("Larviterm {} disponible", r.version).into(),
+                "Se descarga, se comprueba que la firmó Larviterm y se instala al reiniciar."
+                    .into(),
+                button("update-get", "Descargar", Kind::Primary, true, theme)
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.updater.update(cx, |u, cx| u.download(cx));
+                    }))
+                    .into_any_element(),
+            ),
+            Phase::Manual(r, why) => {
+                let page = r.page.clone();
+                (
+                    format!("Larviterm {} disponible", r.version).into(),
+                    why.clone(),
+                    button(
+                        "update-page",
+                        "Abrir la página",
+                        Kind::Secondary,
+                        true,
+                        theme,
+                    )
+                    .on_click(move |_, _, cx| cx.open_url(&page))
+                    .into_any_element(),
+                )
+            }
+            Phase::Downloading(r, f) => (
+                format!("Descargando Larviterm {}…", r.version).into(),
+                format!("{:.0} %", f * 100.0).into(),
+                button("update-get", "Descargando…", Kind::Primary, false, theme)
+                    .into_any_element(),
+            ),
+            Phase::Ready(r) => (
+                format!("Larviterm {} lista para instalar", r.version).into(),
+                "Al reiniciar se instala y la app vuelve a abrirse.".into(),
+                button(
+                    "update-apply",
+                    "Reiniciar y actualizar",
+                    Kind::Primary,
+                    true,
+                    theme,
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::RestartToUpdate)))
+                .into_any_element(),
+            ),
+            Phase::Failed(e) => (
+                "No se pudo actualizar".into(),
+                e.clone(),
+                check("Reintentar", cx).into_any_element(),
+            ),
+        };
+        let config = &Settings::get(cx).config.updates;
+        let betas = Updater::betas(cx);
+        let notes = phase.release().map(|r| {
+            let lines = crate::update::highlights(&r.notes)
+                .into_iter()
+                .map(|line| match line {
+                    crate::update::Note::Heading(text) => div()
+                        .pt(px(6.))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(text)
+                        .into_any_element(),
+                    crate::update::Note::Item(text) => div()
+                        .flex()
+                        .gap(px(8.))
+                        .py(px(2.))
+                        .text_size(px(12.))
+                        .text_color(hex(theme.muted))
+                        .child(div().text_color(hex(theme.accent)).child("•"))
+                        .child(div().flex_1().min_w_0().child(text))
+                        .into_any_element(),
+                    crate::update::Note::Text(text) => div()
+                        .py(px(2.))
+                        .text_size(px(12.))
+                        .text_color(hex(theme.muted))
+                        .child(text)
+                        .into_any_element(),
+                });
+            let page = r.page.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .mt(px(10.))
+                .p(px(12.))
+                .rounded(px(10.))
+                .bg(hex(theme.raised))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(12.))
+                        .text_color(hex(theme.faint))
+                        .child(format!("Novedades de la {}", r.version))
+                        .child(
+                            div()
+                                .id("update-notes")
+                                .cursor_pointer()
+                                .text_color(hex(theme.accent))
+                                .hover(|d| d.underline())
+                                .child("Ver en GitHub")
+                                .on_click(move |_, _, cx| cx.open_url(&page)),
+                        ),
+                )
+                .children(lines)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(heading("Actualizaciones", theme))
+            .child(row(title, detail, action, theme))
+            .children(notes)
+            .child(row(
+                "Buscar actualizaciones automáticamente",
+                "Al abrir la app y una vez al día. Solo se consulta GitHub; no se envía nada tuyo.",
+                self.switch("updates.check", config.check, theme, cx),
+                theme,
+            ))
+            .child(row(
+                "Incluir betas",
+                "Versiones de prueba, antes de que sean estables.",
+                self.switch("updates.betas", betas, theme, cx),
+                theme,
+            ))
     }
 }
 
@@ -1228,7 +1397,13 @@ fn note(text: &'static str, theme: &Theme) -> Div {
 }
 
 /// Fila de ajuste: título y explicación a la izquierda, control a la derecha.
-fn row(title: &'static str, detail: &'static str, control: impl IntoElement, theme: &Theme) -> Div {
+fn row(
+    title: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    control: impl IntoElement,
+    theme: &Theme,
+) -> Div {
+    let (title, detail) = (title.into(), detail.into());
     div()
         .flex()
         .items_center()

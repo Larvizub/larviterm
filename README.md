@@ -8,8 +8,9 @@ trabajo divisibles y detección de agentes de IA con estadísticas de uso.
 De los agentes se guardan metadatos (tokens, modelo, proyecto, hora) y, si usas el
 historial de sesiones, un índice privado con el texto de tus conversaciones para
 poder buscarlas; se puede desactivar. Nada de eso sale de tu equipo. La app solo usa la
-red a través de `git` y `gh` (al subir, traer o consultar GitHub) y de tu agente si
-pulsas «Redactar».
+red a través de `git` y `gh` (al subir, traer o consultar GitHub), de tu agente si
+pulsas «Redactar» y para buscar actualizaciones en GitHub, sin enviar nada tuyo (se
+desactiva en Configuración → Acerca de).
 
 ## Instalar
 
@@ -186,6 +187,23 @@ Usa tu `git`, así que respeta tu configuración, tus hooks y tus claves SSH.
 uso, sin escribir contraseñas en la app. Lo gestiona la herramienta oficial `gh`
 (`brew install gh`), que guarda el token en el llavero de macOS.
 
+**Actualizaciones.** Al abrirse y una vez al día, la app consulta en GitHub si hay
+una versión nueva (las betas cuentan si la instalada es una, o si lo eliges). Si la
+hay, lo avisa en la barra lateral; en Configuración → Acerca de se ven sus novedades
+y se descarga. Antes de instalar nada comprueba que el archivo lo firmó la clave del
+proyecto (Ed25519, `.sig` junto a cada archivo de la versión) y, en macOS, que la app
+está intacta y es la versión anunciada. «Reiniciar y actualizar» sale con las
+preguntas de siempre, instala y vuelve a abrir la app:
+
+| Sistema | Cómo se instala |
+|---|---|
+| macOS | sustituye el `.app` (el anterior va a la Papelera); hay que tenerlo en una carpeta que tu usuario pueda cambiar, como Aplicaciones |
+| Windows (instalado) | su instalador, en silencio, que conserva la configuración |
+| Windows (zip portátil) | a mano: la app lleva a la página de la versión |
+
+Las consultas y descargas usan `curl` del sistema, con sus certificados. Se
+desactivan en Configuración → Acerca de (`updates.check`).
+
 ## Atajos
 
 | | |
@@ -257,7 +275,23 @@ cargo test real_sessions -- --ignored --nocapture   # ídem, historial (solo rec
 cargo run                                           # en modo desarrollo
 LARVITERM_SCRIPT=guion.txt cargo run --features automation   # guiones y capturas
 ./scripts/check-windows.sh --tests                  # ¿compila para Windows? (desde macOS)
+cargo test real_releases -- --ignored --nocapture   # qué versión encontraría en GitHub
 ```
+
+### Publicar una versión
+
+1. Sube la versión en `Cargo.toml` (y `Cargo.lock`) y apunta los cambios en
+   `CHANGELOG.md`.
+2. Publica la versión en GitHub con la etiqueta `v<versión>` (pre-release si es una
+   beta). Los flujos `macos.yml` y `windows.yml` compilan, prueban, firman y le
+   suben el zip de macOS, el instalador y el zip de Windows, cada uno con su `.sig`.
+   Si GitHub no los lanzara, se lanzan a mano sobre la etiqueta:
+   `gh workflow run macos.yml --ref v<versión> -f publicar=true` (ídem `windows.yml`).
+
+La firma usa el secreto `LARVITERM_CLAVE_FIRMA` del repositorio, la clave privada
+cuya parte pública está en `PUBLIC_KEYS` (`src/update/mod.rs`). Sin ella, las apps ya
+instaladas no aceptarían ninguna versión nueva: guarda una copia aparte. Para firmar
+a mano: `cargo run --example firmar -- firmar --clave <archivo> <archivos…>`.
 
 ```
 src/layout.rs      árbol de paneles (lógica pura)
@@ -271,6 +305,7 @@ src/agents/        detección por proceso (libproc y sysctl; en Windows, sysinfo
 src/usage/         índice SQLite, lectores, precios e informes
 src/sessions/      índice del historial (FTS5) y lectores por agente
 src/git/           estado, diff, historial, operaciones y GitHub
+src/update/        actualizaciones: buscar, descargar, comprobar la firma, instalar
 src/ui/            ventana, paleta, estadísticas, cambios, sesiones y configuración
 src/platform.rs    lo que depende del sistema (ventana, papelera, programas)
 shell/zsh/         integración OSC 133

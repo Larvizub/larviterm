@@ -1,0 +1,80 @@
+# Compila Larviterm para macOS (Apple Silicon), pasa las pruebas y, al publicar
+# una versión, le añade el zip de la app, firmado para las actualizaciones.
+#
+# Si GitHub no lanzara este flujo al publicar, se puede lanzar a mano sobre la
+# etiqueta:  gh workflow run macos.yml --ref v1.2.3 -f publicar=true
+name: macOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      publicar:
+        description: Subir el zip a la versión de la etiqueta elegida
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  # La versión a la que se sube el zip (vacía: no se sube).
+  TAG: ${{ github.event.release.tag_name || (inputs.publicar && github.ref_type == 'tag' && github.ref_name) || '' }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compilar y empaquetar
+        run: ./scripts/bundle.sh
+
+      - name: Comprimir
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          name="Larviterm-$version-macos-arm64"
+          codesign --verify --deep --strict dist/Larviterm.app
+          ditto -c -k --keepParent dist/Larviterm.app "dist/$name.zip"
+          echo "ZIP=dist/$name.zip" >> "$GITHUB_ENV"
+          echo "ZIP_NAME=$name" >> "$GITHUB_ENV"
+
+      # La app solo instala lo firmado con la clave del proyecto. Se firma
+      # siempre (menos en los PR, que no ven el secreto) para notar pronto si
+      # la clave no corresponde con la de la app.
+      - name: Firmar
+        if: github.event_name != 'pull_request'
+        env:
+          LARVITERM_CLAVE_FIRMA: ${{ secrets.LARVITERM_CLAVE_FIRMA }}
+        run: |
+          # Sin la clave solo se avisa, salvo al publicar: ahí es imprescindible.
+          if [ -z "$LARVITERM_CLAVE_FIRMA" ] && [ -z "$TAG" ]; then
+            echo "::warning::Falta el secreto LARVITERM_CLAVE_FIRMA: no se firma."
+            exit 0
+          fi
+          cargo run --release --locked --example firmar -- firmar "$ZIP"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: |
+            ${{ env.ZIP }}
+            dist/*.sig
+
+      - name: Pruebas
+        run: cargo test --locked
+
+      - name: Subir a la versión
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$ZIP" "$ZIP.sig" --clobber

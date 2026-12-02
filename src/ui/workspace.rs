@@ -23,6 +23,7 @@ use super::projects::{OpenIn, ProjectMenu};
 use super::repo_model::{RepoEvent, RepoModel};
 use super::sessions::{SessionsEvent, SessionsPanel};
 use super::settings::{Section, SettingsEvent, SettingsView};
+use super::updates::Updater;
 use crate::actions::*;
 use crate::agents::{AgentKind, AgentState, Monitor, PaneProcess};
 use crate::assets::Icon;
@@ -166,6 +167,9 @@ pub struct Root {
     badge: usize,
     dirty: bool,
     quitting: bool,
+    /// Al salir, instalar la actualización preparada y volver a abrir la app.
+    install_on_quit: bool,
+    pub(super) updater: Entity<Updater>,
     window_bounds: [f32; 4],
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -190,6 +194,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Self {
         let github = cx.new(GithubModel::new);
+        let updater = cx.new(Updater::new);
         let repo = cx.new(|_| RepoModel::new());
         let changes = cx.new(|cx| ChangesPanel::new(repo.clone(), github.clone(), cx));
         let sessions = cx.new(SessionsPanel::new);
@@ -248,6 +253,8 @@ impl Root {
             badge: 0,
             dirty: false,
             quitting: false,
+            install_on_quit: false,
+            updater: updater.clone(),
             window_bounds: session.window.unwrap_or_default(),
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
@@ -257,6 +264,8 @@ impl Root {
             root.show_toast(text, cx);
         }
 
+        root._subscriptions
+            .push(cx.observe(&updater, |_, _, cx| cx.notify()));
         root._subscriptions
             .push(cx.subscribe(&github, |root, _, event, cx| match event {
                 GithubEvent::Notice(text) => root.show_toast(text.clone(), cx),
@@ -2011,8 +2020,9 @@ impl Root {
         }
         let (github, installed) = (self.github.clone(), self.installed_agents.clone());
         let section = section.unwrap_or(Section::General);
-        let commands = self.commands.clone();
-        let view = cx.new(|cx| SettingsView::new(section, github, installed, commands, cx));
+        let (commands, updater) = (self.commands.clone(), self.updater.clone());
+        let view =
+            cx.new(|cx| SettingsView::new(section, github, installed, commands, updater, cx));
         let subscription =
             cx.subscribe_in(&view, window, |root, _, event, window, cx| match event {
                 SettingsEvent::Close => root.close_overlay(window, cx),
@@ -2020,6 +2030,7 @@ impl Root {
                 SettingsEvent::PickFont => root.pick_font(window, cx),
                 SettingsEvent::OpenPath(path) => cx.open_with_system(path),
                 SettingsEvent::Notice(text) => root.show_toast(text.clone(), cx),
+                SettingsEvent::RestartToUpdate => root.quit(true, window, cx),
                 SettingsEvent::Suggest(command) => {
                     root.close_overlay(window, cx);
                     if let Some(v) = root.active_view() {
@@ -2573,6 +2584,13 @@ impl Root {
     }
 
     fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quit(false, window, cx);
+    }
+
+    /// Sale con las mismas preguntas de siempre (cambios sin guardar, agentes
+    /// trabajando). Con `update`, antes instala la versión preparada.
+    fn quit(&mut self, update: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.install_on_quit = update;
         let editors: Vec<PaneId> = self.editors.keys().copied().collect();
         self.guard_unsaved(&editors, window, cx, |root, window, cx| {
             root.quit_saved(window, cx)
@@ -2602,6 +2620,13 @@ impl Root {
             window,
             cx,
             |root, _, cx| {
+                if root.install_on_quit
+                    && let Err(e) = root.updater.read(cx).apply()
+                {
+                    root.install_on_quit = false;
+                    root.show_toast(format!("No se pudo actualizar. {e}"), cx);
+                    return;
+                }
                 root.quitting = true;
                 root.save(cx);
                 cx.quit();

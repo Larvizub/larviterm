@@ -18,11 +18,16 @@ anyhow = "1"
 async-channel = "2"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
+# Firma de las actualizaciones (Ed25519): solo verificar, sin generar claves.
+ed25519-compact = { version = "2", default-features = false, features = ["std"] }
+hex = "0.4"
 libc = "0.2"
 memchr = "2"
 rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-onig"] }
 toml = "0.9"
 toml_edit = "0.25"
@@ -48,6 +53,8 @@ windows-sys = { version = "0.61", features = [
 winresource = "0.1"
 
 [dev-dependencies]
+# El firmador (examples/firmar.rs) genera claves: necesita azar del sistema.
+ed25519-compact = { version = "2", default-features = false, features = ["std", "random"] }
 tempfile = "3"
 
 [profile.dev]
