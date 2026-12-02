@@ -346,7 +346,8 @@ shell/pwsh/        lo mismo para PowerShell (Windows)
 - Crear pull requests y publicar repositorios usa `gh`; no se ha probado contra un
   repositorio real para no crear nada en tu cuenta.
 - El diff no resalta la sintaxis y los conflictos se resuelven en tu editor.
-- El Modo Manual funciona con Claude Code 2.1 o posterior (usa `--restricted`); los
-  demás agentes no permiten que otro programa apruebe cada cambio.
+- El Modo Manual solo funciona con Claude Code, en una versión reciente (usa
+  `--restricted`; si la tuya no lo admite, el panel pide `claude update`). Los demás
+  agentes no permiten que otro programa apruebe cada cambio.
 - bash funciona como terminal normal, sin bloques.
 - Sin imágenes en línea (sixel, kitty graphics) ni ligaduras por defecto.
