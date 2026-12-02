@@ -115,7 +115,17 @@ impl ChangesPanel {
         github: Entity<GithubModel>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let message = cx.new(|cx| TextArea::new("Mensaje del commit (⌘↩)", 54., 180., cx));
+        let message = cx.new(|cx| {
+            TextArea::new(
+                format!(
+                    "Mensaje del commit ({})",
+                    crate::actions::label("cmd-enter")
+                ),
+                54.,
+                180.,
+                cx,
+            )
+        });
         cx.subscribe(&message, |p, _, event, cx| match event {
             AreaEvent::Submit => p.submit(cx),
             AreaEvent::Changed => cx.notify(),
@@ -866,8 +876,13 @@ impl ChangesPanel {
                         )
                     })
                     .child(
-                        icon_button("close-changes", Icon::Close, "Cerrar ⇧⌘G", &theme)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Close))),
+                        icon_button(
+                            "close-changes",
+                            Icon::Close,
+                            crate::actions::with_key("Cerrar", "cmd-shift-g"),
+                            &theme,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Close))),
                     ),
             )
             .children(s.map(|s| {

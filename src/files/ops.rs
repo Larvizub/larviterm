@@ -57,6 +57,7 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
         return Ok(target);
     }
     // En un disco que no distingue mayúsculas, «A» y «a» son el mismo archivo.
+    #[cfg(unix)]
     let same = |a: &Path, b: &Path| {
         use std::os::unix::fs::MetadataExt;
         let id = |p: &Path| {
@@ -65,6 +66,12 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
                 .map(|m| (m.dev(), m.ino()))
         };
         id(a).is_some() && id(a) == id(b)
+    };
+    // Windows devuelve la ruta real con sus mayúsculas: coinciden si es el mismo.
+    #[cfg(not(unix))]
+    let same = |a: &Path, b: &Path| {
+        let real = |p: &Path| std::fs::canonicalize(p).ok();
+        real(a).is_some() && real(a) == real(b)
     };
     if exists(&target) && !same(path, &target) {
         return Err(format!("Ya existe «{name}»."));

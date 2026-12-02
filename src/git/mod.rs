@@ -190,7 +190,7 @@ impl Git {
             return Ok(None);
         }
         Ok(Some(Git {
-            root: PathBuf::from(root),
+            root: native_path(&root),
             extra_env: probe.extra_env,
         }))
     }
@@ -216,7 +216,7 @@ impl Git {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new("git");
+        let mut c = crate::platform::command("git");
         c.current_dir(&self.root)
             // Un repositorio ajeno puede traer en su configuración programas que
             // git ejecutaría solo por mirar el estado: se desactivan.
@@ -308,8 +308,28 @@ impl Git {
 
     pub fn git_dir(&self) -> Option<PathBuf> {
         self.query(&["rev-parse", "--absolute-git-dir"])
-            .map(PathBuf::from)
+            .map(|p| native_path(&p))
     }
+}
+
+/// Ruta de git (`C:/a/b` en Windows) con los separadores del sistema.
+pub fn native_path(path: &str) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(path.replace('/', "\\"))
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+/// Archivo de la salida de git (relativo y con `/`) dentro del repositorio.
+pub fn repo_path(root: &Path, raw: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        root.join(std::ffi::OsStr::from_bytes(raw))
+    }
+    #[cfg(not(unix))]
+    root.join(native_path(&String::from_utf8_lossy(raw)))
 }
 
 #[cfg(test)]

@@ -150,7 +150,18 @@ fn parse_file_url(url: &str) -> Option<String> {
     let rest = url
         .strip_prefix("file://")
         .or_else(|| url.strip_prefix("kitty-shell-cwd://"))?;
-    percent_decode(&rest[rest.find('/')?..])
+    let path = percent_decode(&rest[rest.find('/')?..])?;
+    if cfg!(windows) {
+        return Some(windows_path(&path).unwrap_or(path));
+    }
+    Some(path)
+}
+
+/// En Windows la URL lleva la unidad: `/C:/Users/x` → `C:\Users\x`.
+fn windows_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix('/')?;
+    let b = rest.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| rest.replace('/', "\\"))
 }
 
 fn percent_decode(text: &str) -> Option<String> {
@@ -205,6 +216,16 @@ mod tests {
         assert_eq!(got, vec![(1, Mark::OutputStart(None))]);
         let fish = all(&[b"\x1b]133;C;cmdline_url=ls%20-la\x07"]);
         assert_eq!(fish[0].1, Mark::OutputStart(Some("ls -la".into())));
+    }
+
+    #[test]
+    fn windows_urls_become_drive_paths() {
+        assert_eq!(
+            windows_path("/C:/Users/a b").as_deref(),
+            Some(r"C:\Users\a b")
+        );
+        assert_eq!(windows_path("/C:/").as_deref(), Some(r"C:\"));
+        assert_eq!(windows_path("/Users/x"), None);
     }
 
     #[test]

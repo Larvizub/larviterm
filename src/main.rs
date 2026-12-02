@@ -1,5 +1,8 @@
-//! Larviterm: terminal nativa para macOS con espacios divididos y estadísticas
-//! de agentes de IA.
+//! Larviterm: terminal nativa para macOS y Windows con espacios divididos y
+//! estadísticas de agentes de IA.
+
+// En Windows, sin ventana de consola detrás de la app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
 mod agents;
@@ -35,6 +38,15 @@ use ui::dashboard::UsageModel;
 use ui::workspace::{Root, background_for, session_path};
 
 fn main() {
+    // Claude Code llama al ejecutable para su línea de estado (ver `limits`).
+    #[cfg(windows)]
+    {
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if args.len() == 2 && args[0] == "--claude-status" {
+            let code = limits::windows::status_line(std::path::Path::new(&args[1]));
+            std::process::exit(code);
+        }
+    }
     clean_environment();
     let app = Application::new().with_assets(assets::Assets);
     app.run(|cx: &mut App| {

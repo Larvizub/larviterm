@@ -1,0 +1,92 @@
+# Compila Larviterm para Windows, pasa las pruebas y, al publicar una versión,
+# le añade el zip.
+name: Windows
+
+on:
+  push:
+    branches: [main, windows]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # conpty.dll y OpenConsole.exe de Windows Terminal (licencia MIT): más nuevos
+  # que la consola que trae Windows 10.
+  CONPTY_VERSION: 1.25.261109001
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Buscar fxc.exe (shaders de GPUI)
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter fxc.exe |
+            Where-Object { $_.FullName -match '\\x64\\' } |
+            Sort-Object FullName | Select-Object -Last 1
+          if (-not $fxc) { throw "No se encontró fxc.exe" }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+
+      - name: Compilar
+        run: cargo build --release --locked
+
+      - name: Empaquetar
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          $name = "Larviterm-$version-windows-x64"
+          $dir = "dist/$name"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/larviterm.exe "$dir/Larviterm.exe"
+          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/$env:CONPTY_VERSION/microsoft.windows.console.conpty.$env:CONPTY_VERSION.nupkg"
+          Invoke-WebRequest $url -OutFile conpty.zip
+          Expand-Archive conpty.zip -DestinationPath conpty
+          Copy-Item conpty/runtimes/win-x64/native/conpty.dll $dir
+          Copy-Item conpty/build/native/runtimes/x64/OpenConsole.exe $dir
+          Copy-Item LICENSE "$dir/LICENSE.txt"
+          @(
+            "conpty.dll y OpenConsole.exe vienen de Windows Terminal (Microsoft), con licencia MIT:"
+            "https://github.com/microsoft/terminal  (paquete NuGet Microsoft.Windows.Console.ConPTY $env:CONPTY_VERSION)"
+          ) | Set-Content "$dir/TERCEROS.txt" -Encoding utf8
+          Compress-Archive -Path $dir -DestinationPath "dist/$name.zip"
+          "ZIP=dist/$name.zip" >> $env:GITHUB_ENV
+          "ZIP_NAME=$name" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP }}
+
+      - name: Pruebas
+        run: cargo test --locked
+
+      # Informativa: muestra si ConPTY deja pasar las marcas de los bloques, con
+      # la consola del sistema y con la que va en el zip.
+      - name: Integración de PowerShell (consola del sistema)
+        continue-on-error: true
+        run: cargo test --locked -- --ignored powershell_integration --nocapture
+
+      - name: Integración de PowerShell (ConPTY incluido)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Copy-Item conpty/runtimes/win-x64/native/conpty.dll target/debug/deps/
+          Copy-Item conpty/build/native/runtimes/x64/OpenConsole.exe target/debug/deps/
+          cargo test --locked -- --ignored powershell_integration --nocapture
+
+      - name: Subir a la versión
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "${{ env.ZIP }}" --clobber

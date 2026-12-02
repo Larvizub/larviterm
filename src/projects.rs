@@ -218,6 +218,7 @@ mod tests {
         p.list().iter().map(Project::label).collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn add_without_duplicates_and_persist() {
         let (_d, root, mut p) = setup();

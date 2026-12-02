@@ -21,6 +21,7 @@ use crate::assets::Icon;
 use crate::config::Settings;
 use crate::layout::{Axis, Divider, PaneId, Rect};
 use crate::limits::{ContextUse, Limits, Window as LimitWindow};
+#[cfg(target_os = "macos")]
 use crate::platform;
 use crate::terminal::view::TerminalView;
 use crate::theme::{ActiveTheme, Theme, alpha, hex};
@@ -96,7 +97,7 @@ impl Root {
                     .pr(px(10.))
                     .child(div().flex_1().h_full().titlebar_area())
                     .child(
-                        icon_button("hide-sidebar", Icon::Sidebar, "Ocultar barra lateral ⌘B", &theme)
+                        icon_button("hide-sidebar", Icon::Sidebar, crate::actions::with_key("Ocultar barra lateral", "cmd-b"), &theme)
                             .on_click(cx.listener(|r, _, _, cx| {
                                 r.sidebar = false;
                                 cx.notify();
@@ -266,11 +267,16 @@ impl Root {
                     .bg(hex(theme.raised))
                     .group_hover("root-space", |s| s.visible())
                     .child(
-                        icon_button("root-tab", Icon::Plus, "Nueva terminal en Raíz ⌘N", theme)
-                            .on_click(cx.listener(|r, _, w, cx| {
-                                cx.stop_propagation();
-                                r.open_root(w, cx);
-                            })),
+                        icon_button(
+                            "root-tab",
+                            Icon::Plus,
+                            crate::actions::with_key("Nueva terminal en Raíz", "cmd-n"),
+                            theme,
+                        )
+                        .on_click(cx.listener(|r, _, w, cx| {
+                            cx.stop_propagation();
+                            r.open_root(w, cx);
+                        })),
                     )
                     .children(space.map(|i| {
                         icon_button("root-close", Icon::Close, "Cerrar sus pestañas", theme)
@@ -508,7 +514,12 @@ impl Root {
             })
             .cursor_pointer()
             .hover(|s| s.bg(theme.wash(0.08)))
-            .tooltip(|_, cx| tip("Estadísticas de agentes ⌘U".into(), cx))
+            .tooltip(|_, cx| {
+                tip(
+                    crate::actions::with_key("Estadísticas de agentes", "cmd-u").into(),
+                    cx,
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -584,7 +595,8 @@ impl Root {
     fn render_topbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let ws = self.workspace();
-        let inset = !self.sidebar && !window.is_fullscreen();
+        // Hueco para los semáforos de macOS cuando no hay barra lateral.
+        let inset = cfg!(target_os = "macos") && !self.sidebar && !window.is_fullscreen();
         let many = ws.tabs.len() > 1;
         let tabs: Vec<AnyElement> = ws
             .tabs
@@ -665,14 +677,19 @@ impl Root {
                     )
                     .when(unsaved, |d| d.child(dot(hex(theme.accent), 6.)))
                     .child(
-                        icon_button(("close-tab", id), Icon::Close, "Cerrar pestaña ⇧⌘W", &theme)
-                            .size(px(20.))
-                            .when(!many, |d| d.invisible())
-                            .when(many, |d| d.invisible().group_hover(group, |s| s.visible()))
-                            .on_click(cx.listener(move |r, _, w, cx| {
-                                cx.stop_propagation();
-                                r.close_tab(id, w, cx);
-                            })),
+                        icon_button(
+                            ("close-tab", id),
+                            Icon::Close,
+                            crate::actions::with_key("Cerrar pestaña", "cmd-shift-w"),
+                            &theme,
+                        )
+                        .size(px(20.))
+                        .when(!many, |d| d.invisible())
+                        .when(many, |d| d.invisible().group_hover(group, |s| s.visible()))
+                        .on_click(cx.listener(move |r, _, w, cx| {
+                            cx.stop_propagation();
+                            r.close_tab(id, w, cx);
+                        })),
                     )
                     .on_click(cx.listener(move |r, _, w, cx| r.select_tab(i, w, cx)))
                     .into_any_element()
@@ -686,13 +703,14 @@ impl Root {
             .items_center()
             .gap(px(4.))
             .pl(px(if inset { TRAFFIC_LIGHTS } else { GAP }))
-            .pr(px(GAP + 2.))
+            // En Windows los botones de la ventana llegan hasta el borde.
+            .pr(px(if cfg!(windows) { 0. } else { GAP + 2. }))
             .when(!self.sidebar, |d| {
                 d.child(
                     icon_button(
                         "show-sidebar",
                         Icon::Sidebar,
-                        "Mostrar barra lateral ⌘B",
+                        crate::actions::with_key("Mostrar barra lateral", "cmd-b"),
                         &theme,
                     )
                     .on_click(cx.listener(|r, _, _, cx| {
@@ -712,8 +730,13 @@ impl Root {
                     .children(tabs),
             )
             .child(
-                icon_button("new-tab", Icon::Plus, "Nueva pestaña ⌘T", &theme)
-                    .on_click(cx.listener(|r, _, w, cx| r.new_tab(w, cx))),
+                icon_button(
+                    "new-tab",
+                    Icon::Plus,
+                    crate::actions::with_key("Nueva pestaña", "cmd-t"),
+                    &theme,
+                )
+                .on_click(cx.listener(|r, _, w, cx| r.new_tab(w, cx))),
             )
             .child(div().flex_1().h_full().titlebar_area())
             .child(
@@ -734,7 +757,11 @@ impl Root {
                     .hover(|s| s.bg(theme.wash(0.1)))
                     .child(icon(Icon::Search, 13., hex(theme.faint)))
                     .child("Comandos")
-                    .child(div().text_color(hex(theme.faint)).child("⌘P"))
+                    .child(
+                        div()
+                            .text_color(hex(theme.faint))
+                            .child(crate::actions::label("cmd-p")),
+                    )
                     .on_click(|_, w, cx| {
                         w.dispatch_action(Box::new(crate::actions::TogglePalette), cx)
                     }),
@@ -743,7 +770,7 @@ impl Root {
                 icon_button(
                     "top-split-r",
                     Icon::SplitRight,
-                    "Dividir a la derecha ⌘D",
+                    crate::actions::with_key("Dividir a la derecha", "cmd-d"),
                     &theme,
                 )
                 .on_click(cx.listener(|r, _, w, cx| {
@@ -754,7 +781,7 @@ impl Root {
                 icon_button(
                     "top-split-d",
                     Icon::SplitDown,
-                    "Dividir hacia abajo ⇧⌘D",
+                    crate::actions::with_key("Dividir hacia abajo", "cmd-shift-d"),
                     &theme,
                 )
                 .on_click(cx.listener(|r, _, w, cx| {
@@ -765,22 +792,27 @@ impl Root {
                 icon_button(
                     "top-stats",
                     Icon::Chart,
-                    "Estadísticas de agentes ⌘U",
+                    crate::actions::with_key("Estadísticas de agentes", "cmd-u"),
                     &theme,
                 )
                 .when(self.stats_open(), |d| d.bg(theme.wash(0.12)))
                 .on_click(cx.listener(|r, _, w, cx| r.toggle_stats(w, cx))),
             )
             .child(
-                icon_button("top-files", Icon::Files, "Archivos ⇧⌘E", &theme)
-                    .when(self.side == Some(Side::Files), |d| d.bg(theme.wash(0.12)))
-                    .on_click(cx.listener(|r, _, w, cx| r.toggle_side(Side::Files, w, cx))),
+                icon_button(
+                    "top-files",
+                    Icon::Files,
+                    crate::actions::with_key("Archivos", "cmd-shift-e"),
+                    &theme,
+                )
+                .when(self.side == Some(Side::Files), |d| d.bg(theme.wash(0.12)))
+                .on_click(cx.listener(|r, _, w, cx| r.toggle_side(Side::Files, w, cx))),
             )
             .child(
                 icon_button(
                     "top-sessions",
                     Icon::History,
-                    "Historial de sesiones ⇧⌘H",
+                    crate::actions::with_key("Historial de sesiones", "cmd-shift-h"),
                     &theme,
                 )
                 .when(self.side == Some(Side::Sessions), |d| {
@@ -789,15 +821,26 @@ impl Root {
                 .on_click(cx.listener(|r, _, w, cx| r.toggle_side(Side::Sessions, w, cx))),
             )
             .child(
-                icon_button("top-changes", Icon::Branch, "Cambios ⇧⌘G", &theme)
-                    .when(self.side == Some(Side::Changes), |d| d.bg(theme.wash(0.12)))
-                    .on_click(cx.listener(|r, _, w, cx| r.toggle_side(Side::Changes, w, cx))),
+                icon_button(
+                    "top-changes",
+                    Icon::Branch,
+                    crate::actions::with_key("Cambios", "cmd-shift-g"),
+                    &theme,
+                )
+                .when(self.side == Some(Side::Changes), |d| d.bg(theme.wash(0.12)))
+                .on_click(cx.listener(|r, _, w, cx| r.toggle_side(Side::Changes, w, cx))),
             )
             .child(
-                icon_button("top-settings", Icon::Settings, "Configuración ⌘,", &theme)
-                    .when(self.settings_open(), |d| d.bg(theme.wash(0.12)))
-                    .on_click(cx.listener(|r, _, w, cx| r.open_settings(None, w, cx))),
+                icon_button(
+                    "top-settings",
+                    Icon::Settings,
+                    crate::actions::with_key("Configuración", "cmd-,"),
+                    &theme,
+                )
+                .when(self.settings_open(), |d| d.bg(theme.wash(0.12)))
+                .on_click(cx.listener(|r, _, w, cx| r.open_settings(None, w, cx))),
             )
+            .when(cfg!(windows), |d| d.child(window_controls(window, &theme)))
     }
 
     /// Panel derecho, con su borde para redimensionarlo.
@@ -1156,9 +1199,9 @@ impl Root {
                                         Icon::Maximize
                                     },
                                     if zoomed {
-                                        "Restaurar ⇧⌘↩"
+                                        crate::actions::with_key("Restaurar", "cmd-shift-enter")
                                     } else {
-                                        "Ampliar ⇧⌘↩"
+                                        crate::actions::with_key("Ampliar", "cmd-shift-enter")
                                     },
                                     &theme,
                                 )
@@ -1170,8 +1213,13 @@ impl Root {
                             )
                         })
                         .child(
-                            icon_button(("close-pane", id), Icon::Close, "Cerrar panel ⌘W", &theme)
-                                .on_click(cx.listener(move |r, _, w, cx| r.close_pane(id, w, cx))),
+                            icon_button(
+                                ("close-pane", id),
+                                Icon::Close,
+                                crate::actions::with_key("Cerrar panel", "cmd-w"),
+                                &theme,
+                            )
+                            .on_click(cx.listener(move |r, _, w, cx| r.close_pane(id, w, cx))),
                         ),
                 )
                 .on_mouse_down(
@@ -1344,6 +1392,7 @@ trait TitlebarArea: Sized {
 }
 
 impl TitlebarArea for Div {
+    #[cfg(target_os = "macos")]
     fn titlebar_area(self) -> Self {
         self.on_mouse_down(MouseButton::Left, |e, window, cx| {
             if e.click_count == 2 {
@@ -1353,4 +1402,63 @@ impl TitlebarArea for Div {
             }
         })
     }
+
+    /// Windows la trata como su barra de título: arrastrar, doble clic para
+    /// maximizar y encajar en los bordes de la pantalla.
+    #[cfg(not(target_os = "macos"))]
+    fn titlebar_area(self) -> Self {
+        self.window_control_area(gpui::WindowControlArea::Drag)
+    }
+}
+
+/// Minimizar, maximizar y cerrar, dibujados como los de Windows 11.
+fn window_controls(window: &Window, theme: &Theme) -> impl IntoElement + use<> {
+    use std::sync::OnceLock;
+    // Los iconos de Windows 11, o los de Windows 10 si no están.
+    static FONT: OnceLock<&'static str> = OnceLock::new();
+    let font = *FONT.get_or_init(|| {
+        let names = window.text_system().all_font_names();
+        if names.iter().any(|n| n == "Segoe Fluent Icons") {
+            "Segoe Fluent Icons"
+        } else {
+            "Segoe MDL2 Assets"
+        }
+    });
+    let button = |id: &'static str, glyph: &'static str, area, close: bool| {
+        let theme = theme.clone();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(46.))
+            .h_full()
+            .font_family(font)
+            .text_size(px(10.))
+            .text_color(hex(theme.muted))
+            .hover(move |s| {
+                if close {
+                    s.bg(gpui::rgb(0xc42b1c)).text_color(gpui::white())
+                } else {
+                    s.bg(theme.wash(0.1)).text_color(hex(theme.text))
+                }
+            })
+            .window_control_area(area)
+            .child(glyph)
+    };
+    use gpui::WindowControlArea::{Close, Max, Min};
+    let restore = window.is_maximized();
+    div()
+        .flex()
+        .flex_none()
+        .h_full()
+        .ml(px(6.))
+        .child(button("win-min", "\u{E921}", Min, false))
+        .child(button(
+            "win-max",
+            if restore { "\u{E923}" } else { "\u{E922}" },
+            Max,
+            false,
+        ))
+        .child(button("win-close", "\u{E8BB}", Close, true))
 }

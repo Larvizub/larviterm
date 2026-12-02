@@ -11,6 +11,7 @@ use gpui::{
 
 use super::blink::Blink;
 use super::edit::EditBuffer;
+use crate::actions::text;
 use crate::theme::{ActiveTheme, alpha, hex};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,12 +73,12 @@ impl TextInput {
             "escape" => cx.emit(InputEvent::Cancel),
             "up" => cx.emit(InputEvent::Up),
             "down" => cx.emit(InputEvent::Down),
-            "p" if m.control => cx.emit(InputEvent::Up),
-            "n" if m.control => cx.emit(InputEvent::Down),
+            "p" if text::emacs(&m) => cx.emit(InputEvent::Up),
+            "n" if text::emacs(&m) => cx.emit(InputEvent::Down),
             "left" => {
-                let to = if m.platform {
+                let to = if text::line(&m) {
                     0
-                } else if m.alt {
+                } else if text::word(&m) {
                     b.word_left(cursor)
                 } else {
                     b.left(m.shift)
@@ -85,9 +86,9 @@ impl TextInput {
                 b.move_to(to, m.shift);
             }
             "right" => {
-                let to = if m.platform {
+                let to = if text::line(&m) {
                     len
-                } else if m.alt {
+                } else if text::word(&m) {
                     b.word_right(cursor)
                 } else {
                     b.right(m.shift)
@@ -96,12 +97,12 @@ impl TextInput {
             }
             "home" => b.move_to(0, m.shift),
             "end" => b.move_to(len, m.shift),
-            "a" if m.control => b.move_to(0, false),
-            "e" if m.control => b.move_to(len, false),
+            "a" if text::emacs(&m) => b.move_to(0, false),
+            "e" if text::emacs(&m) => b.move_to(len, false),
             "backspace" => {
-                let to = if m.platform {
+                let to = if text::line(&m) {
                     0
-                } else if m.alt {
+                } else if text::word(&m) {
                     b.word_left(cursor)
                 } else {
                     b.prev(cursor)
@@ -113,8 +114,8 @@ impl TextInput {
                 b.delete_to(b.next(cursor));
                 changed = true;
             }
-            "a" if m.platform => b.select_all(),
-            "c" | "x" if m.platform => {
+            "a" if text::command(&m) => b.select_all(),
+            "c" | "x" if text::command(&m) => {
                 if !b.selection.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(b.selected().to_string()));
                     if event.keystroke.key == "x" {
@@ -123,7 +124,7 @@ impl TextInput {
                     }
                 }
             }
-            "v" if m.platform => {
+            "v" if text::command(&m) => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
                     b.insert(&text.replace(['\n', '\r'], " "));
                     changed = true;

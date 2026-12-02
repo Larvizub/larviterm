@@ -331,7 +331,10 @@ impl Root {
                         .py(px(4.))
                         .text_size(px(12.))
                         .text_color(hex(theme.faint))
-                        .child("Añade carpetas con + o arrástralas aquí desde Finder."),
+                        .child(format!(
+                            "Añade carpetas con + o arrástralas aquí desde {}.",
+                            crate::platform::FILE_MANAGER
+                        )),
                 )
             })
             .children(suggestion.map(|dir| {
@@ -646,7 +649,13 @@ impl Root {
                 ),
             )
             .child(
-                menu_item("p-finder", "Mostrar en Finder", exists, &theme).when(exists, |d| {
+                menu_item(
+                    "p-finder",
+                    format!("Mostrar en {}", crate::platform::FILE_MANAGER),
+                    exists,
+                    &theme,
+                )
+                .when(exists, |d| {
                     d.on_click(cx.listener(move |r, _, w, cx| {
                         r.project_menu = None;
                         cx.reveal_path(&finder);

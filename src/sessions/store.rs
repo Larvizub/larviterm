@@ -111,6 +111,7 @@ impl Store {
             std::fs::create_dir_all(dir)?;
         }
         // Contiene texto de conversaciones: se crea ya con permisos cerrados.
+        #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             std::fs::OpenOptions::new()
@@ -527,6 +528,7 @@ mod tests {
         assert_eq!(x.label(), "Sesión sin título");
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_file_is_private() {
         use std::os::unix::fs::PermissionsExt;

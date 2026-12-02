@@ -56,7 +56,6 @@ pub fn read(root: &Path) -> Marks {
 }
 
 fn parse(out: &[u8], root: &Path) -> Marks {
-    use std::os::unix::ffi::OsStrExt;
     let mut marks = Marks::default();
     let mut fields = out.split(|b| *b == 0);
     while let Some(field) = fields.next() {
@@ -68,7 +67,7 @@ fn parse(out: &[u8], root: &Path) -> Marks {
             fields.next();
         }
         let raw = raw.strip_suffix(b"/").unwrap_or(raw);
-        let path = root.join(std::ffi::OsStr::from_bytes(raw));
+        let path = crate::git::repo_path(root, raw);
         if code == b"!!" {
             marks.ignored.insert(path);
             continue;

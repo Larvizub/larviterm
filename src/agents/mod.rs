@@ -135,7 +135,9 @@ impl AgentKind {
         // Scripts de node, python, etc.: el agente es el primer argumento que
         // no es una opción (`node --flag /ruta/gemini`, `python -m aider`).
         let script = args[1..].iter().find(|a| !a.starts_with('-'))?;
-        Self::by_command(command_name(script)).or_else(|| {
+        // Las rutas de Windows llevan barras invertidas.
+        let script = script.replace('\\', "/");
+        Self::by_command(command_name(&script)).or_else(|| {
             const PACKAGES: [(&str, AgentKind); 5] = [
                 ("/@anthropic-ai/claude-code/", AgentKind::Claude),
                 ("/@openai/codex/", AgentKind::Codex),
@@ -156,7 +158,7 @@ impl AgentKind {
 }
 
 fn command_name(arg: &str) -> &str {
-    let base = arg.rsplit('/').next().unwrap_or(arg);
+    let base = arg.rsplit(['/', '\\']).next().unwrap_or(arg);
     let base = base.strip_prefix('-').unwrap_or(base);
     [".js", ".mjs", ".cjs", ".py", ".exe"]
         .iter()
@@ -417,6 +419,29 @@ mod tests {
         assert!(claude_session(dir.path(), 43).is_none());
     }
 
+    #[test]
+    fn windows_paths() {
+        assert_eq!(
+            detect(&[r"C:\Users\x\.local\bin\claude.exe"]),
+            Some(AgentKind::Claude)
+        );
+        assert_eq!(
+            detect(&[
+                r"C:\Program Files\nodejs\node.exe",
+                r"C:\Users\x\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js",
+            ]),
+            Some(AgentKind::Claude)
+        );
+        assert_eq!(
+            detect(&[
+                "node.exe",
+                r"C:\npm\node_modules\@openai\codex\bin\codex.js"
+            ]),
+            Some(AgentKind::Codex)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn inspects_a_real_process_group() {
         use std::os::unix::process::CommandExt;

@@ -1,6 +1,7 @@
 //! Lectura y guardado de archivos sin alterar lo que no se edita.
 
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -41,11 +42,22 @@ pub struct Stamp {
 impl Stamp {
     pub fn of(path: &Path) -> Option<Self> {
         let m = std::fs::metadata(path).ok()?;
-        Some(Self {
+        #[cfg(unix)]
+        return Some(Self {
             size: m.len(),
             modified_ns: m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128,
             inode: m.ino(),
-        })
+        });
+        #[cfg(not(unix))]
+        return Some(Self {
+            size: m.len(),
+            modified_ns: m
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as i128),
+            inode: 0,
+        });
     }
 }
 
@@ -112,12 +124,18 @@ fn io_error(e: std::io::Error) -> LoadError {
     }
 }
 
+#[cfg(unix)]
 fn is_writable(path: &Path) -> bool {
     let Ok(c) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
         return false;
     };
     // SAFETY: cadena válida terminada en cero.
     unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+}
+
+#[cfg(not(unix))]
+fn is_writable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| !m.permissions().readonly())
 }
 
 fn decode(bytes: Vec<u8>) -> Result<(String, Encoding), LoadError> {
@@ -188,7 +206,10 @@ pub fn save(path: &Path, bytes: &[u8]) -> std::io::Result<Option<Stamp>> {
             "es de solo lectura",
         ));
     }
+    #[cfg(unix)]
     let linked = exists.as_ref().is_some_and(|m| m.nlink() > 1);
+    #[cfg(not(unix))]
+    let linked = false;
     // Sustituir el archivo rompería los enlaces duros, y en algunas carpetas no
     // se pueden crear archivos: entonces se escribe encima.
     if linked || replace(&target, bytes, exists.is_some()).is_err() {
@@ -219,6 +240,7 @@ fn replace(target: &Path, bytes: &[u8], exists: bool) -> std::io::Result<()> {
 }
 
 /// Permisos, atributos extendidos y listas de acceso.
+#[cfg(target_os = "macos")]
 fn copy_metadata(from: &Path, to: &Path) -> std::io::Result<()> {
     let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes());
     let (from, to) = (c(from)?, c(to)?);
@@ -233,9 +255,16 @@ fn copy_metadata(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// En Windows basta con conservar el atributo de solo lectura.
+#[cfg(not(target_os = "macos"))]
+fn copy_metadata(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn dir() -> (tempfile::TempDir, PathBuf) {
@@ -288,6 +317,7 @@ mod tests {
         assert!(encode("€", Eol::Lf, Encoding::Latin1).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn saving_keeps_permissions_links_and_leaves_nothing_behind() {
         let (_d, p) = dir();
@@ -320,6 +350,7 @@ mod tests {
         assert_eq!(names.len(), 4, "{names:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn read_only_files_are_respected() {
         let (_d, p) = dir();

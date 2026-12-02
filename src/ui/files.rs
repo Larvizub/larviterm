@@ -136,13 +136,17 @@ impl FilesPanel {
                 }
             }
         });
-        let neovim = [
-            "/opt/homebrew/bin/nvim",
-            "/usr/local/bin/nvim",
-            "/usr/bin/nvim",
-        ]
-        .iter()
-        .any(|p| Path::new(p).exists());
+        let neovim = if cfg!(windows) {
+            crate::git::env::find("nvim").is_some()
+        } else {
+            [
+                "/opt/homebrew/bin/nvim",
+                "/usr/local/bin/nvim",
+                "/usr/bin/nvim",
+            ]
+            .iter()
+            .any(|p| Path::new(p).exists())
+        };
         Self {
             search,
             active: false,
@@ -686,8 +690,13 @@ impl FilesPanel {
                     .on_click(cx.listener(|p, _, _, cx| p.collapse_all(cx))),
             )
             .child(
-                icon_button("files-close", Icon::Close, "Cerrar ⇧⌘E", theme)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(FilesEvent::Close))),
+                icon_button(
+                    "files-close",
+                    Icon::Close,
+                    crate::actions::with_key("Cerrar", "cmd-shift-e"),
+                    theme,
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(FilesEvent::Close))),
             )
     }
 
@@ -893,7 +902,7 @@ impl FilesPanel {
                         p.toggle(p_click.clone(), cx);
                     }
                 } else {
-                    let how = if e.modifiers().platform {
+                    let how = if e.modifiers().secondary() {
                         OpenHow::Right
                     } else if e.click_count() >= 2 {
                         OpenHow::Pinned
@@ -983,13 +992,17 @@ impl FilesPanel {
                     )),
                 )
                 .child(
-                    menu_item("f-finder", "Mostrar en Finder", true, theme).on_click(cx.listener(
-                        move |p, _, _, cx| {
-                            p.menu = None;
-                            cx.reveal_path(&p_finder);
-                            cx.notify();
-                        },
-                    )),
+                    menu_item(
+                        "f-finder",
+                        format!("Mostrar en {}", crate::platform::FILE_MANAGER),
+                        true,
+                        theme,
+                    )
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        p.menu = None;
+                        cx.reveal_path(&p_finder);
+                        cx.notify();
+                    })),
                 )
                 .child(menu_item("f-copy", "Copiar ruta", true, theme).on_click(
                     cx.listener(move |p, _, _, cx| p.copy(full.clone(), "Ruta copiada", cx)),

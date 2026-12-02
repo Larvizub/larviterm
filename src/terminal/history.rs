@@ -6,6 +6,14 @@ const MAX_ENTRIES: usize = 3_000;
 
 /// Comandos del historial del shell, del más reciente al más antiguo, sin repetir.
 pub fn load(home: &Path) -> Vec<String> {
+    // PSReadLine: las líneas que siguen a la anterior terminan en acento grave.
+    #[cfg(windows)]
+    if let Some(path) = dirs::data_dir()
+        .map(|d| d.join(r"Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt"))
+        && let Ok(raw) = std::fs::read(path)
+    {
+        return parse_lines(&String::from_utf8_lossy(&raw), '`');
+    }
     let zdot = std::env::var_os("ZDOTDIR").map(std::path::PathBuf::from);
     let candidates = [
         zdot.map(|d| d.join(".zsh_history")),
@@ -21,12 +29,15 @@ pub fn load(home: &Path) -> Vec<String> {
 }
 
 fn parse(raw: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(&unmetafy(raw)).into_owned();
+    parse_lines(&String::from_utf8_lossy(&unmetafy(raw)), '\\')
+}
+
+fn parse_lines(text: &str, continuation: char) -> Vec<String> {
     let mut entries: Vec<String> = Vec::new();
     let mut continued = false;
     for line in text.lines() {
         // Una barra final une la línea siguiente al mismo comando.
-        let (body, more) = match line.strip_suffix('\\') {
+        let (body, more) = match line.strip_suffix(continuation) {
             Some(b) => (b, true),
             None => (line, false),
         };

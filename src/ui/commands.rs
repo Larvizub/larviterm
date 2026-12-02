@@ -810,12 +810,17 @@ impl Root {
             ITEM,
         );
         add(
-            plain("t-find", "Buscar un comando… ⌥⌘P".into(), true, cx)
-                .on_click(cx.listener(|r, _, w, cx| {
-                    r.terminal_menu = None;
-                    r.pick_command(w, cx);
-                }))
-                .into_any_element(),
+            plain(
+                "t-find",
+                crate::actions::with_key("Buscar un comando…", "cmd-alt-p"),
+                true,
+                cx,
+            )
+            .on_click(cx.listener(|r, _, w, cx| {
+                r.terminal_menu = None;
+                r.pick_command(w, cx);
+            }))
+            .into_any_element(),
             ITEM,
         );
         add(
@@ -898,7 +903,11 @@ impl Root {
                         .px(px(14.))
                         .text_size(px(11.))
                         .text_color(hex(theme.faint))
-                        .child("Clic: lo escribe · ⌘ clic: lo ejecuta"),
+                        .child(if cfg!(target_os = "macos") {
+                            "Clic: lo escribe · ⌘ clic: lo ejecuta"
+                        } else {
+                            "Clic: lo escribe · Ctrl+clic: lo ejecuta"
+                        }),
                 )
         });
         Some(deferred(
@@ -980,7 +989,7 @@ impl Root {
                     ),
             )
             .on_click(cx.listener(move |r, e: &ClickEvent, w, cx| {
-                r.use_saved(pane, &write, e.modifiers().platform, w, cx)
+                r.use_saved(pane, &write, e.modifiers().secondary(), w, cx)
             }))
             .into_any_element()
     }
@@ -1327,10 +1336,16 @@ impl Render for CommandsPage {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(div().text_size(px(12.)).text_color(hex(theme.muted)).child(
-                "Se usan con el clic derecho en la terminal o con ⌥⌘P. Lo que va entre \
-                         llaves dobles, como {{rama}}, se pregunta al usarlo.",
-            ))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(hex(theme.muted))
+                    .child(format!(
+                        "Se usan con el clic derecho en la terminal o con {}. Lo que va entre \
+                         llaves dobles, como {{{{rama}}}}, se pregunta al usarlo.",
+                        crate::actions::label("cmd-alt-p")
+                    )),
+            )
             .child(
                 div()
                     .flex()

@@ -1,11 +1,17 @@
 //! PATH del usuario. Las apps abiertas desde Finder solo heredan el del
 //! sistema, y los hooks de git (node, pnpm…) y `gh` suelen vivir fuera de él.
+//! En Windows las apps ya reciben el PATH completo de la cuenta.
 
+#[cfg(unix)]
 use std::process::{Command, Stdio};
-use std::sync::{OnceLock, mpsc};
+use std::sync::OnceLock;
+#[cfg(unix)]
+use std::sync::mpsc;
+#[cfg(unix)]
 use std::time::Duration;
 
 static USER_PATH: OnceLock<String> = OnceLock::new();
+#[cfg(unix)]
 const MARK: &str = "__LARVITERM_PATH__";
 
 /// Nunca bloquea mucho: si el shell tarda, se usa una lista razonable.
@@ -20,6 +26,12 @@ pub fn warm_up() {
     });
 }
 
+#[cfg(windows)]
+fn resolve() -> String {
+    std::env::var("PATH").unwrap_or_default()
+}
+
+#[cfg(unix)]
 fn resolve() -> String {
     let current = std::env::var("PATH").unwrap_or_default();
     let fallback = merge(&current, &default_dirs().join(":"));
@@ -50,6 +62,7 @@ fn resolve() -> String {
 }
 
 /// El shell puede imprimir otras cosas al arrancar: solo vale lo marcado.
+#[cfg(unix)]
 fn extract(text: &str) -> Option<String> {
     let start = text.find(MARK)? + MARK.len();
     let end = start + text[start..].find(MARK)?;
@@ -57,6 +70,7 @@ fn extract(text: &str) -> Option<String> {
     (!path.is_empty()).then(|| path.to_string())
 }
 
+#[cfg(unix)]
 fn default_dirs() -> Vec<String> {
     let home = dirs::home_dir().unwrap_or_default();
     let mut out = vec![
@@ -68,6 +82,7 @@ fn default_dirs() -> Vec<String> {
     out
 }
 
+#[cfg(unix)]
 fn merge(first: &str, second: &str) -> String {
     let mut seen = std::collections::HashSet::new();
     first
@@ -80,6 +95,9 @@ fn merge(first: &str, second: &str) -> String {
 
 /// Busca un ejecutable en el PATH del usuario.
 pub fn find(program: &str) -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    return crate::platform::which(std::ffi::OsStr::new(program));
+    #[cfg(unix)]
     user_path()
         .split(':')
         .map(|d| std::path::Path::new(d).join(program))
@@ -90,6 +108,7 @@ pub fn find(program: &str) -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn extracts_only_the_marked_value() {
         let noisy = format!("bienvenido\n{MARK}/a:/b{MARK}\nadiós");
@@ -98,6 +117,7 @@ mod tests {
         assert_eq!(extract(&format!("{MARK}{MARK}")), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn merge_keeps_order_without_duplicates() {
         assert_eq!(merge("/a:/b", "/b::/c"), "/a:/b:/c");

@@ -17,7 +17,7 @@ use super::components::{Ellipsis, icon, icon_button};
 use super::controls::{Kind, button, field};
 use super::input::{InputEvent, TextInput};
 use super::label::label;
-use crate::actions::{Copy, Find, Paste, SaveFile, SelectAll};
+use crate::actions::{Copy, Find, Paste, SaveFile, SelectAll, text};
 use crate::assets::Icon;
 use crate::config::Settings;
 use crate::editor::buffer::{Buffer, Indent, Pos, char_width, pos, to_utf16};
@@ -451,17 +451,19 @@ impl EditorView {
         }
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
-        let (cmd, alt, shift, ctrl) = (m.platform, m.alt, m.shift, m.control);
+        // ⌘ en macOS, Ctrl en Windows; las palabras van con ⌥ o con Ctrl.
+        let (cmd, alt, shift, ctrl) = (text::command(&m), m.alt, m.shift, m.control);
+        let (line, word, emacs) = (text::line(&m), text::word(&m), text::emacs(&m));
         let page = self.page();
         match key {
-            "left" if cmd => self.movement(cx, |b| b.home(shift)),
-            "left" if alt => self.movement(cx, |b| b.move_to(b.word_left(b.head()), shift)),
+            "left" if line => self.movement(cx, |b| b.home(shift)),
+            "left" if word => self.movement(cx, |b| b.move_to(b.word_left(b.head()), shift)),
             "left" => self.movement(cx, |b| b.left(shift)),
-            "right" if cmd => self.movement(cx, |b| b.end_of_line(shift)),
-            "right" if alt => self.movement(cx, |b| b.move_to(b.word_right(b.head()), shift)),
+            "right" if line => self.movement(cx, |b| b.end_of_line(shift)),
+            "right" if word => self.movement(cx, |b| b.move_to(b.word_right(b.head()), shift)),
             "right" => self.movement(cx, |b| b.right(shift)),
-            "up" if cmd => self.movement(cx, |b| b.move_to(Pos::default(), shift)),
-            "down" if cmd => self.movement(cx, |b| b.move_to(b.end(), shift)),
+            "up" if line => self.movement(cx, |b| b.move_to(Pos::default(), shift)),
+            "down" if line => self.movement(cx, |b| b.move_to(b.end(), shift)),
             "up" if alt && shift => self.edit(cx, Buffer::duplicate_lines),
             "down" if alt && shift => self.edit(cx, Buffer::duplicate_lines),
             "up" if alt => self.edit(cx, |b| b.move_lines(false)),
@@ -475,13 +477,19 @@ impl EditorView {
             "home" => self.movement(cx, |b| b.home(shift)),
             "end" => self.movement(cx, |b| b.end_of_line(shift)),
             // Los de Emacs que macOS ofrece en todos los campos.
-            "a" if ctrl => self.movement(cx, |b| b.home(false)),
-            "e" if ctrl => self.movement(cx, |b| b.end_of_line(false)),
-            "n" if ctrl => self.movement(cx, |b| b.vertical(1, false)),
-            "p" if ctrl => self.movement(cx, |b| b.vertical(-1, false)),
-            "k" if ctrl => self.edit(cx, Buffer::delete_to_line_end),
-            "d" if ctrl => self.edit(cx, Buffer::delete_forward),
-            "g" if ctrl => self.open_goto(window, cx),
+            "a" if emacs => self.movement(cx, |b| b.home(false)),
+            "e" if emacs => self.movement(cx, |b| b.end_of_line(false)),
+            "n" if emacs => self.movement(cx, |b| b.vertical(1, false)),
+            "p" if emacs => self.movement(cx, |b| b.vertical(-1, false)),
+            "k" if emacs => self.edit(cx, Buffer::delete_to_line_end),
+            "d" if emacs => self.edit(cx, Buffer::delete_forward),
+            // Ir a una línea: ⌃G en macOS y Ctrl+G en Windows, como en VS Code.
+            "g" if ctrl && !shift => self.open_goto(window, cx),
+            // En Windows, F3 busca el siguiente y Ctrl+Y rehace.
+            "f3" if !cfg!(target_os = "macos") => self.step_find(shift, cx),
+            "y" if !cfg!(target_os = "macos") && ctrl => self.edit(cx, |b| {
+                b.redo();
+            }),
             "enter" if cmd => self.edit(cx, |b| {
                 b.end_of_line(false);
                 b.newline();
@@ -489,10 +497,10 @@ impl EditorView {
             "enter" => self.edit(cx, Buffer::newline),
             "tab" if shift => self.edit(cx, Buffer::outdent_lines),
             "tab" if !ctrl && !cmd => self.edit(cx, Buffer::tab),
-            "backspace" if cmd => self.edit(cx, Buffer::delete_to_line_start),
-            "backspace" if alt => self.edit(cx, Buffer::delete_word_left),
+            "backspace" if line => self.edit(cx, Buffer::delete_to_line_start),
+            "backspace" if word => self.edit(cx, Buffer::delete_word_left),
             "backspace" => self.edit(cx, Buffer::backspace),
-            "delete" if alt => self.edit(cx, Buffer::delete_word_right),
+            "delete" if word => self.edit(cx, Buffer::delete_word_right),
             "delete" => self.edit(cx, Buffer::delete_forward),
             "z" if cmd && shift => self.edit(cx, |b| {
                 b.redo();
@@ -1202,8 +1210,13 @@ impl EditorView {
                                 ),
                         )
                         .child(
-                            icon_button("find-prev", Icon::ChevronUp, "Anterior ⇧↩", theme)
-                                .on_click(cx.listener(|v, _, _, cx| v.step_find(true, cx))),
+                            icon_button(
+                                "find-prev",
+                                Icon::ChevronUp,
+                                crate::actions::with_key("Anterior", "shift-enter"),
+                                theme,
+                            )
+                            .on_click(cx.listener(|v, _, _, cx| v.step_find(true, cx))),
                         )
                         .child(
                             icon_button("find-next", Icon::ChevronDown, "Siguiente ↩", theme)
@@ -1357,7 +1370,10 @@ impl EditorView {
                                         .id("save-now")
                                         .cursor_pointer()
                                         .hover(|s| s.text_color(hex(theme.text)))
-                                        .child("Sin guardar · ⌘S")
+                                        .child(format!(
+                                            "Sin guardar · {}",
+                                            crate::actions::label_in("cmd-s", Some("Editor"))
+                                        ))
                                         .on_click(cx.listener(|v, _, _, cx| {
                                             v.save(cx);
                                         })),

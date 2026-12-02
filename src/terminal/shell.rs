@@ -1,6 +1,7 @@
 //! Cómo lanzar el shell del usuario con la integración de Larviterm.
 
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::sync::OnceLock;
 
 pub struct Launch {
@@ -9,7 +10,19 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
 }
 
+/// Shell preferido en Windows: PowerShell 7, la de Windows o cmd.
+#[cfg(windows)]
+fn default_shell() -> String {
+    for name in ["pwsh", "powershell"] {
+        if let Some(path) = crate::platform::which(std::ffi::OsStr::new(name)) {
+            return path.to_string_lossy().into_owned();
+        }
+    }
+    std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())
+}
+
 /// Shell preferido: configuración → $SHELL → cuenta del sistema → zsh.
+#[cfg(unix)]
 fn default_shell() -> String {
     if let Ok(shell) = std::env::var("SHELL")
         && Path::new(&shell).exists()
@@ -31,6 +44,7 @@ fn default_shell() -> String {
 }
 
 /// Las apps lanzadas desde Finder no heredan LANG: se deduce del sistema.
+#[cfg(target_os = "macos")]
 fn locale() -> String {
     static LOCALE: OnceLock<String> = OnceLock::new();
     LOCALE
@@ -58,10 +72,7 @@ pub fn launch(configured: Option<&str>, shell_dir: Option<&Path>) -> Launch {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(default_shell);
-    let name = Path::new(&program)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = shell_name(&program);
 
     let mut env = vec![
         ("TERM".to_string(), "xterm-256color".to_string()),
@@ -72,6 +83,7 @@ pub fn launch(configured: Option<&str>, shell_dir: Option<&Path>) -> Launch {
             env!("CARGO_PKG_VERSION").into(),
         ),
     ];
+    #[cfg(target_os = "macos")]
     if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {
         env.push(("LANG".into(), locale()));
     }
@@ -90,24 +102,53 @@ pub fn launch(configured: Option<&str>, shell_dir: Option<&Path>) -> Launch {
         }
         // fish ≥ 4 emite OSC 133 y OSC 7 por sí mismo.
         "bash" | "fish" | "sh" | "dash" | "ksh" => args.push("-l".into()),
+        "pwsh" | "powershell" => {
+            args.push("-NoLogo".into());
+            if let Some(dir) = shell_dir {
+                // Se carga como texto: la política de ejecución de scripts no
+                // afecta, y el perfil del usuario ya se cargó antes.
+                let script = dir.join("pwsh").join("integration.ps1");
+                let quoted = script.to_string_lossy().replace('\'', "''");
+                args.extend([
+                    "-NoExit".into(),
+                    "-Command".into(),
+                    format!(". ([scriptblock]::Create([IO.File]::ReadAllText('{quoted}')))"),
+                ]);
+            }
+        }
         _ => {}
     }
     Launch { program, args, env }
 }
 
+/// `zsh`, `pwsh`… sin carpeta ni `.exe`.
+fn shell_name(program: &str) -> String {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let lower = base.to_ascii_lowercase();
+    match lower.strip_suffix(".exe") {
+        Some(stem) => base[..stem.len()].to_string(),
+        None => base.to_string(),
+    }
+}
+
 /// Copia la integración a la carpeta de datos (va incrustada en el ejecutable).
 pub fn install_integration(data_dir: &Path) -> std::io::Result<PathBuf> {
     let root = data_dir.join("shell");
-    let zsh = root.join("zsh");
-    std::fs::create_dir_all(&zsh)?;
     for (name, body) in [
-        (".zshenv", include_str!("../../shell/zsh/.zshenv")),
+        ("zsh/.zshenv", include_str!("../../shell/zsh/.zshenv")),
         (
-            "integration.zsh",
+            "zsh/integration.zsh",
             include_str!("../../shell/zsh/integration.zsh"),
         ),
+        (
+            "pwsh/integration.ps1",
+            include_str!("../../shell/pwsh/integration.ps1"),
+        ),
     ] {
-        let path = zsh.join(name);
+        let path = root.join(name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
         if std::fs::read_to_string(&path).ok().as_deref() != Some(body) {
             std::fs::write(path, body)?;
         }
@@ -140,6 +181,24 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let root = install_integration(d.path()).unwrap();
         assert!(root.join("zsh/.zshenv").exists());
+        assert!(root.join("pwsh/integration.ps1").exists());
         install_integration(d.path()).unwrap();
+    }
+
+    #[test]
+    fn powershell_loads_the_script_as_text() {
+        let p = launch(
+            Some(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            Some(Path::new("C:/d/o'k")),
+        );
+        assert_eq!(p.args[..3], ["-NoLogo", "-NoExit", "-Command"]);
+        assert!(
+            p.args[3].contains("ReadAllText('C:/d/o''k"),
+            "{}",
+            p.args[3]
+        );
+        let bare = launch(Some("powershell.EXE"), None);
+        assert_eq!(bare.args, vec!["-NoLogo"]);
+        assert_eq!(shell_name("/bin/zsh"), "zsh");
     }
 }

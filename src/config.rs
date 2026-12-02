@@ -161,7 +161,8 @@ impl Default for AgentsConfig {
     }
 }
 
-pub const TEMPLATE: &str = r#"# Configuración de Larviterm. Los cambios se aplican con ⌘⇧, (recargar).
+pub const TEMPLATE: &str = r#"# Configuración de Larviterm. Los cambios se aplican con «Recargar configuración»
+# (paleta de comandos, o ⌘⇧, en macOS).
 
 # Temas: "larva", "medianoche", "papel"
 theme = "larva"
@@ -318,7 +319,7 @@ impl Settings {
         if !configured.is_empty() && has(configured) {
             return configured.to_string();
         }
-        const PREFERRED: [&str; 9] = [
+        const PREFERRED: [&str; 12] = [
             "JetBrainsMono Nerd Font Mono",
             "JetBrainsMono Nerd Font",
             "FiraCode Nerd Font Mono",
@@ -326,8 +327,12 @@ impl Settings {
             "MesloLGS NF",
             "MesloLGLDZ Nerd Font Mono",
             "Hack Nerd Font Mono",
+            "CaskaydiaMono Nerd Font Mono",
             "JetBrains Mono",
             "SF Mono",
+            // Las de Windows 11 y Windows Terminal.
+            "Cascadia Mono",
+            "Cascadia Code",
         ];
         PREFERRED
             .into_iter()
@@ -340,7 +345,7 @@ impl Settings {
                     .find(|f| f.ends_with("Nerd Font Mono"))
                     .cloned()
             })
-            .unwrap_or_else(|| "Menlo".into())
+            .unwrap_or_else(|| if cfg!(windows) { "Consolas" } else { "Menlo" }.into())
     }
 }
 

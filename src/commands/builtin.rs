@@ -901,6 +901,7 @@ mod tests {
     }
 
     /// Todos los comandos son sintaxis válida de zsh.
+    #[cfg(unix)]
     #[test]
     fn every_command_parses() {
         for (_, (name, command)) in all() {

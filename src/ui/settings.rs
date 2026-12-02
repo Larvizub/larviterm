@@ -12,7 +12,6 @@ use super::components::{agent_badge, icon, icon_button};
 use super::controls::{Kind, button, field, picker, segment, segmented, toggle};
 use super::github_model::{GithubModel, LoginState};
 use super::input::{InputEvent, TextInput};
-use super::palette::pretty_keys;
 use crate::agents::AgentKind;
 use crate::assets::Icon;
 use crate::config::{self, Config, CursorKind, Settings};
@@ -375,7 +374,11 @@ impl SettingsView {
             ))
             .child(row(
                 "Tamaño de letra",
-                "También con ⌘+ y ⌘−.",
+                if cfg!(target_os = "macos") {
+                    "También con ⌘+ y ⌘−."
+                } else {
+                    "También con Ctrl++ y Ctrl+−."
+                },
                 self.stepper(
                     "font.size",
                     c.font.size as f64,
@@ -958,14 +961,15 @@ impl SettingsView {
                 &[
                     ("cmd-shift-e", "Panel de archivos"),
                     ("shift-enter", "Abrir a la derecha (en la búsqueda)"),
-                    ("cmd-s", "Guardar"),
-                    ("cmd-f", "Buscar y reemplazar"),
-                    ("ctrl-g", "Ir a una línea"),
-                    ("cmd-/", "Comentar o descomentar"),
-                    ("alt-up", "Mover la línea (↑ ↓)"),
-                    ("alt-shift-down", "Duplicar la línea"),
-                    ("cmd-shift-k", "Borrar la línea"),
-                    ("cmd-l", "Elegir la línea"),
+                    // «E:», atajos del editor (en Windows, con Ctrl).
+                    ("E:cmd-s", "Guardar"),
+                    ("E:cmd-f", "Buscar y reemplazar"),
+                    ("E:ctrl-g", "Ir a una línea"),
+                    ("E:cmd-/", "Comentar o descomentar"),
+                    ("E:alt-up", "Mover la línea (↑ ↓)"),
+                    ("E:alt-shift-down", "Duplicar la línea"),
+                    ("E:cmd-shift-k", "Borrar la línea"),
+                    ("E:cmd-l", "Elegir la línea"),
                 ],
             ),
             (
@@ -995,22 +999,32 @@ impl SettingsView {
                 .flex()
                 .flex_col()
                 .child(heading(title, theme))
-                .children(keys.iter().map(|(k, text)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .h(px(28.))
-                        .text_size(px(12.))
-                        .child(div().flex_1().child(*text))
-                        .child(
-                            div()
-                                .px(px(7.))
-                                .rounded(px(5.))
-                                .border_1()
-                                .border_color(hex(theme.border_strong))
-                                .text_color(hex(theme.muted))
-                                .child(pretty_keys(k)),
-                        )
+                .children(keys.iter().filter_map(|(k, text)| {
+                    let label = match k.strip_prefix("E:") {
+                        Some(k) => crate::actions::label_in(k, Some("Editor")),
+                        None => crate::actions::label(k),
+                    };
+                    // Sin equivalente en esta plataforma.
+                    if label.is_empty() {
+                        return None;
+                    }
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(28.))
+                            .text_size(px(12.))
+                            .child(div().flex_1().child(*text))
+                            .child(
+                                div()
+                                    .px(px(7.))
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(hex(theme.border_strong))
+                                    .text_color(hex(theme.muted))
+                                    .child(label),
+                            ),
+                    )
                 }))
         }))
     }

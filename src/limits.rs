@@ -222,12 +222,28 @@ pub fn read(dir: &Path) -> Snapshot {
 ///
 /// `own` es la status line que el usuario ya tenga: se sigue ejecutando.
 pub fn install(dir: &Path, own: Option<&serde_json::Value>) -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    let script = dir.join("status.sh");
-    std::fs::write(&script, include_str!("../shell/claude-status.sh"))?;
-    let original = dir.join("original.sh");
+    #[cfg(unix)]
+    let (original, command) = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        let script = dir.join("status.sh");
+        std::fs::write(&script, include_str!("../shell/claude-status.sh"))?;
+        (
+            dir.join("original.sh"),
+            format!("/bin/sh {}", quote(&script.to_string_lossy())),
+        )
+    };
+    // Claude Code usa Git Bash o, sin él, PowerShell: la orden vale para los dos.
+    #[cfg(windows)]
+    let (original, command) = (
+        dir.join("original.txt"),
+        format!(
+            "{} --claude-status {}",
+            windows::shell_path(&std::env::current_exe()?),
+            windows::shell_path(dir)
+        ),
+    );
     let mut line = match own {
         Some(v) if v["command"].is_string() => {
             std::fs::write(&original, v["command"].as_str().unwrap_or_default())?;
@@ -239,7 +255,7 @@ pub fn install(dir: &Path, own: Option<&serde_json::Value>) -> Result<PathBuf> {
         }
     };
     line["type"] = "command".into();
-    line["command"] = format!("/bin/sh {}", quote(&script.to_string_lossy())).into();
+    line["command"] = command.into();
     let settings = dir.join("settings.json");
     std::fs::write(
         &settings,
@@ -259,8 +275,78 @@ pub fn own_status_line() -> Option<serde_json::Value> {
     all.get("statusLine").filter(|v| v.is_object()).cloned()
 }
 
+#[cfg(unix)]
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// La línea de estado en Windows la atiende el propio ejecutable
+/// (`larviterm --claude-status <carpeta>`), sin depender de un shell.
+#[cfg(windows)]
+pub mod windows {
+    use std::io::{Read, Write};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::Path;
+    use std::process::Stdio;
+
+    /// Ruta sin espacios ni barras invertidas, que Git Bash y PowerShell
+    /// ejecutan igual sin comillas (con espacios, su nombre corto 8.3).
+    pub fn shell_path(path: &Path) -> String {
+        let mut text = path.to_string_lossy().into_owned();
+        if text.contains(' ') {
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            let mut buf = vec![0u16; 1024];
+            // SAFETY: cadena terminada en cero y búfer con su tamaño.
+            let n = unsafe {
+                windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(
+                    wide.as_ptr(),
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                )
+            } as usize;
+            if n > 0 && n < buf.len() {
+                text = std::ffi::OsString::from_wide(&buf[..n])
+                    .to_string_lossy()
+                    .into_owned();
+            }
+        }
+        text.replace('\\', "/")
+    }
+
+    /// Guarda lo que Claude Code entrega y muestra la línea que ya tuvieras.
+    pub fn status_line(dir: &Path) -> i32 {
+        let mut input = Vec::new();
+        if std::io::stdin().read_to_end(&mut input).is_err() {
+            return 0;
+        }
+        let pane = std::env::var("LARVITERM_PANE").unwrap_or_else(|_| "0".into());
+        let file = dir.join(format!("claude-{pane}.json"));
+        let temp = dir.join(format!("claude-{pane}.json.{}", std::process::id()));
+        if std::fs::write(&temp, &input).is_ok() && std::fs::rename(&temp, &file).is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        let Ok(own) = std::fs::read_to_string(dir.join("original.txt")) else {
+            return 0;
+        };
+        // Desde Git Bash, la orden del usuario está escrita para bash.
+        let mut c = if std::env::var_os("MSYSTEM").is_some() {
+            let mut c = crate::platform::command("bash");
+            c.args(["-c", &own]);
+            c
+        } else {
+            let mut c = crate::platform::command("powershell");
+            c.args(["-NoProfile", "-Command", &own]);
+            c
+        };
+        let Ok(mut child) = c.stdin(Stdio::piped()).stdout(Stdio::inherit()).spawn() else {
+            return 0;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&input);
+        }
+        let _ = child.wait();
+        0
+    }
 }
 
 // --- Codex --------------------------------------------------------------------------
@@ -380,6 +466,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_hook_saves_the_data_and_keeps_the_users_line() {
         use std::io::Write;

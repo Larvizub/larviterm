@@ -15,6 +15,13 @@ pub fn to_escape(key: &Keystroke, mode: TermMode, option_as_meta: bool) -> Optio
     if m.platform {
         return platform_shortcut(key);
     }
+    // AltGr llega como Ctrl+Alt en las distribuciones que GPUI no reconoce
+    // (la latinoamericana, p. ej.): si escribe un carácter (@, #, €), es texto.
+    if cfg!(windows) && m.control && m.alt && is_text(key.key_char.as_deref()) {
+        return None;
+    }
+    // En Windows Alt no compone caracteres (eso es AltGr): siempre es Meta.
+    let option_as_meta = option_as_meta || cfg!(windows);
 
     let kitty = mode.contains(TermMode::DISAMBIGUATE_ESC_CODES)
         || mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
@@ -174,6 +181,10 @@ fn platform_shortcut(key: &Keystroke) -> Option<Vec<u8>> {
         "backspace" => Some(vec![0x15]), // borrar hasta el inicio
         _ => None,
     }
+}
+
+fn is_text(c: Option<&str>) -> bool {
+    c.is_some_and(|c| !c.is_empty() && !c.chars().any(char::is_control))
 }
 
 fn single_char(key: &str) -> Option<char> {

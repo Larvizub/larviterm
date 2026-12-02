@@ -185,7 +185,7 @@ impl DiffView {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.platform {
+        if event.keystroke.modifiers.secondary() {
             return;
         }
         match event.keystroke.key.as_str() {

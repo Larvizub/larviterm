@@ -61,7 +61,7 @@ impl Auth {
 
 fn gh() -> Result<Command> {
     let path = env::find("gh").ok_or_else(|| GitError::new("GitHub CLI no está instalado."))?;
-    let mut c = Command::new(path);
+    let mut c = crate::platform::command(path);
     c.env("PATH", env::user_path())
         .env("NO_COLOR", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")

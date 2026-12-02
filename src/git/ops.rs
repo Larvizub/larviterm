@@ -208,7 +208,7 @@ pub struct Identity {
 /// Con qué nombre y correo se firmarán los commits fuera de un repositorio.
 pub fn global_identity() -> Identity {
     let get = |key: &str| {
-        std::process::Command::new("git")
+        crate::platform::command("git")
             .args(["config", "--global", "--get", key])
             .output()
             .ok()
@@ -222,7 +222,7 @@ pub fn global_identity() -> Identity {
 }
 
 pub fn set_global_identity(key: &str, value: &str) -> Result<()> {
-    let output = std::process::Command::new("git")
+    let output = crate::platform::command("git")
         .args(["config", "--global", key, value])
         .output()
         .map_err(|e| GitError::new(e.to_string()))?;
@@ -270,6 +270,7 @@ mod tests {
         assert_eq!(status::read(&r.git).unwrap().count(Area::Staged), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn empty_message_is_rejected_and_hooks_run() {
         let r = Repo::new();

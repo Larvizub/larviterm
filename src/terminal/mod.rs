@@ -11,8 +11,10 @@ pub mod shell;
 pub mod view;
 
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -101,9 +103,52 @@ pub struct Shared {
     size: Mutex<TermSize>,
     theme: RwLock<Theme>,
     blocks: Mutex<Blocks>,
+    /// En Windows un solo hilo lee y escribe: se le despierta al haber algo que
+    /// escribir o un tamaño nuevo.
+    #[cfg(windows)]
+    poller: std::sync::OnceLock<Arc<polling::Poller>>,
+    #[cfg(windows)]
+    resize: Mutex<Option<WindowSize>>,
 }
 
 impl Shared {
+    fn new(
+        events: async_channel::Sender<TermEvent>,
+        input: mpsc::Sender<Vec<u8>>,
+        size: TermSize,
+        theme: Theme,
+    ) -> Self {
+        Self {
+            events,
+            input,
+            wake_pending: AtomicBool::new(false),
+            shutdown: AtomicBool::new(false),
+            last_output_ms: AtomicI64::new(0),
+            streak_start_ms: AtomicI64::new(0),
+            last_input_ms: AtomicI64::new(0),
+            size: Mutex::new(size),
+            theme: RwLock::new(theme),
+            blocks: Mutex::new(Blocks::default()),
+            #[cfg(windows)]
+            poller: std::sync::OnceLock::new(),
+            #[cfg(windows)]
+            resize: Mutex::new(None),
+        }
+    }
+
+    /// Bytes para el programa del panel.
+    fn send_input(&self, bytes: Vec<u8>) {
+        let _ = self.input.send(bytes);
+        self.notify();
+    }
+
+    fn notify(&self) {
+        #[cfg(windows)]
+        if let Some(p) = self.poller.get() {
+            let _ = p.notify();
+        }
+    }
+
     fn wake(&self) {
         if !self.wake_pending.swap(true, Ordering::AcqRel) {
             let _ = self.events.try_send(TermEvent::Wake);
@@ -121,9 +166,7 @@ pub struct Listener(Arc<Shared>);
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         let shared = &self.0;
-        let reply = |text: String| {
-            let _ = shared.input.send(text.into_bytes());
-        };
+        let reply = |text: String| shared.send_input(text.into_bytes());
         match event {
             Event::PtyWrite(text) => reply(text),
             Event::Title(title) => shared.emit(TermEvent::Title(Some(title))),
@@ -159,8 +202,12 @@ pub struct Terminal {
     pub term: TermHandle,
     shared: Arc<Shared>,
     /// Duplicado del descriptor maestro, para redimensionar y consultar procesos.
+    #[cfg(unix)]
     master: Arc<File>,
-    #[cfg(test)]
+    /// Windows no tiene grupo en primer plano: se parte del shell.
+    #[cfg(windows)]
+    shell_pid: u32,
+    #[cfg(all(test, unix))]
     pub child_pid: i32,
 }
 
@@ -174,18 +221,7 @@ impl Terminal {
         };
         let (events, events_rx) = async_channel::unbounded();
         let (input, input_rx) = mpsc::channel();
-        let shared = Arc::new(Shared {
-            events,
-            input,
-            wake_pending: AtomicBool::new(false),
-            shutdown: AtomicBool::new(false),
-            last_output_ms: AtomicI64::new(0),
-            streak_start_ms: AtomicI64::new(0),
-            last_input_ms: AtomicI64::new(0),
-            size: Mutex::new(size),
-            theme: RwLock::new(options.theme),
-            blocks: Mutex::new(Blocks::default()),
-        });
+        let shared = Arc::new(Shared::new(events, input, size, options.theme));
 
         let config = term_config(options.scrollback, options.cursor, options.cursor_blink);
         let term = Arc::new(FairMutex::new(Term::new(
@@ -204,48 +240,74 @@ impl Terminal {
                 working_directory: cwd,
                 drain_on_exit: true,
                 env,
+                #[cfg(windows)]
+                escape_args: true,
             },
             size.window_size(),
             0,
         )
         .context("no se pudo iniciar el shell")?;
 
-        #[cfg(test)]
-        let child_pid = pty.child().id() as i32;
-        let master = Arc::new(pty.file().try_clone()?);
-        let writer = pty.file().try_clone()?;
-
-        std::thread::Builder::new()
-            .name("pty-escritura".into())
-            .spawn(move || write_loop(writer, input_rx))?;
+        #[cfg(unix)]
         {
-            let (term, shared) = (term.clone(), shared.clone());
+            #[cfg(test)]
+            let child_pid = pty.child().id() as i32;
+            let master = Arc::new(pty.file().try_clone()?);
+            let writer = pty.file().try_clone()?;
+
             std::thread::Builder::new()
-                .name("pty-lectura".into())
-                .spawn(move || read_loop(pty, term, shared))?;
+                .name("pty-escritura".into())
+                .spawn(move || write_loop(writer, input_rx))?;
+            {
+                let (term, shared) = (term.clone(), shared.clone());
+                std::thread::Builder::new()
+                    .name("pty-lectura".into())
+                    .spawn(move || read_loop(pty, term, shared))?;
+            }
+
+            Ok((
+                Self {
+                    term,
+                    shared,
+                    master,
+                    #[cfg(test)]
+                    child_pid,
+                },
+                events_rx,
+            ))
         }
 
-        Ok((
-            Self {
-                term,
-                shared,
-                master,
-                #[cfg(test)]
-                child_pid,
-            },
-            events_rx,
-        ))
+        #[cfg(windows)]
+        {
+            let shell_pid = pty.child_watcher().pid().map_or(0, |p| p.get());
+            let poller = Arc::new(polling::Poller::new()?);
+            let _ = shared.poller.set(poller.clone());
+            {
+                let (term, shared) = (term.clone(), shared.clone());
+                std::thread::Builder::new()
+                    .name("pty".into())
+                    .spawn(move || conpty_loop(pty, term, shared, input_rx, poller))?;
+            }
+            Ok((
+                Self {
+                    term,
+                    shared,
+                    shell_pid,
+                },
+                events_rx,
+            ))
+        }
     }
 
     /// Envía bytes al programa como si los hubiera tecleado el usuario.
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
         self.shared.last_input_ms.store(now_ms(), Ordering::Relaxed);
-        let _ = self.shared.input.send(bytes.into());
+        self.shared.send_input(bytes.into());
     }
 
     /// Envía informes (ratón, foco) que no cuentan como actividad del usuario.
     pub fn report(&self, bytes: impl Into<Vec<u8>>) {
-        let _ = self.shared.input.send(bytes.into());
+        self.shared.send_input(bytes.into());
     }
 
     pub fn resize(&self, size: TermSize) {
@@ -257,13 +319,21 @@ impl Terminal {
             *current = size;
         }
         let w = size.window_size();
-        let win = libc::winsize {
-            ws_row: w.num_lines,
-            ws_col: w.num_cols,
-            ws_xpixel: w.num_cols.saturating_mul(w.cell_width),
-            ws_ypixel: w.num_lines.saturating_mul(w.cell_height),
-        };
-        unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &win) };
+        #[cfg(unix)]
+        {
+            let win = libc::winsize {
+                ws_row: w.num_lines,
+                ws_col: w.num_cols,
+                ws_xpixel: w.num_cols.saturating_mul(w.cell_width),
+                ws_ypixel: w.num_lines.saturating_mul(w.cell_height),
+            };
+            unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &win) };
+        }
+        #[cfg(windows)]
+        {
+            *self.shared.resize.lock().unwrap() = Some(w);
+            self.shared.notify();
+        }
         self.term.lock().resize(size);
     }
 
@@ -287,8 +357,18 @@ impl Terminal {
         self.shared.blocks.lock().unwrap()
     }
 
+    #[cfg(all(test, unix))]
     pub fn master(&self) -> Arc<File> {
         self.master.clone()
+    }
+
+    /// Lo que hay que inspeccionar para saber qué corre en el panel: el grupo en
+    /// primer plano en Unix y el shell (con sus descendientes) en Windows.
+    pub fn foreground(&self) -> Option<i32> {
+        #[cfg(unix)]
+        return crate::agents::process::foreground_group(self.master.as_raw_fd());
+        #[cfg(windows)]
+        return (self.shell_pid > 0).then_some(self.shell_pid as i32);
     }
 
     pub fn activity(&self) -> crate::agents::Activity {
@@ -304,6 +384,7 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         // El hilo de lectura es dueño del PTY: lo cierra y recoge al proceso.
         self.shared.shutdown.store(true, Ordering::Release);
+        self.shared.notify();
     }
 }
 
@@ -323,6 +404,7 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+#[cfg(unix)]
 fn poll_fd(fd: RawFd, events: i16, timeout: Duration) -> bool {
     let mut p = libc::pollfd {
         fd,
@@ -333,6 +415,7 @@ fn poll_fd(fd: RawFd, events: i16, timeout: Duration) -> bool {
     unsafe { libc::poll(&mut p, 1, ms) > 0 }
 }
 
+#[cfg(unix)]
 fn write_loop(mut file: File, rx: mpsc::Receiver<Vec<u8>>) {
     let fd = file.as_raw_fd();
     while let Ok(bytes) = rx.recv() {
@@ -351,6 +434,33 @@ fn write_loop(mut file: File, rx: mpsc::Receiver<Vec<u8>>) {
     }
 }
 
+/// Tras leer: actualiza la actividad y pide redibujar.
+fn output_seen(processed: usize, parser: &ansi::Processor<StdSyncHandler>, shared: &Shared) {
+    if processed == 0 {
+        return;
+    }
+    let now = now_ms();
+    let previous = shared.last_output_ms.swap(now, Ordering::Relaxed);
+    if now - previous > STREAK_GAP_MS {
+        shared.streak_start_ms.store(now, Ordering::Relaxed);
+    }
+    // Durante una actualización sincronizada no hay nada nuevo que ver.
+    if parser.sync_timeout().sync_timeout().is_none() {
+        shared.wake();
+    }
+}
+
+/// Espera hasta el próximo evento, o lo que quede de la actualización sincronizada.
+fn read_timeout(parser: &ansi::Processor<StdSyncHandler>) -> Duration {
+    parser
+        .sync_timeout()
+        .sync_timeout()
+        .map(|d| d.saturating_duration_since(Instant::now()))
+        .unwrap_or(Duration::from_millis(200))
+        .min(Duration::from_millis(200))
+}
+
+#[cfg(unix)]
 fn read_loop(mut pty: Pty, term: TermHandle, shared: Arc<Shared>) {
     let fd = pty.file().as_raw_fd();
     let mut file = match pty.file().try_clone() {
@@ -366,11 +476,7 @@ fn read_loop(mut pty: Pty, term: TermHandle, shared: Arc<Shared>) {
         if shared.shutdown.load(Ordering::Acquire) {
             return;
         }
-        let deadline = parser.sync_timeout().sync_timeout();
-        let timeout = deadline
-            .map(|d| d.saturating_duration_since(Instant::now()))
-            .unwrap_or(Duration::from_millis(200))
-            .min(Duration::from_millis(200));
+        let timeout = read_timeout(&parser);
         let mut closed = false;
 
         if poll_fd(fd, libc::POLLIN, timeout) {
@@ -397,17 +503,7 @@ fn read_loop(mut pty: Pty, term: TermHandle, shared: Arc<Shared>) {
                 }
             }
             drop(guard);
-            if processed > 0 {
-                let now = now_ms();
-                let previous = shared.last_output_ms.swap(now, Ordering::Relaxed);
-                if now - previous > STREAK_GAP_MS {
-                    shared.streak_start_ms.store(now, Ordering::Relaxed);
-                }
-                // Durante una actualización sincronizada no hay nada nuevo que ver.
-                if parser.sync_timeout().sync_timeout().is_none() {
-                    shared.wake();
-                }
-            }
+            output_seen(processed, &parser, &shared);
         }
 
         if let Some(d) = parser.sync_timeout().sync_timeout()
@@ -440,6 +536,111 @@ fn read_loop(mut pty: Pty, term: TermHandle, shared: Arc<Shared>) {
     }
     shared.wake();
     shared.emit(TermEvent::Exit(exit.flatten()));
+}
+
+/// Windows: ConPTY entrega la salida por tuberías sin descriptor que vigilar, así
+/// que un solo hilo espera a cualquiera de los eventos (salida, hueco para
+/// escribir, fin del shell o un aviso de la interfaz) y atiende todo.
+#[cfg(windows)]
+fn conpty_loop(
+    mut pty: Pty,
+    term: TermHandle,
+    shared: Arc<Shared>,
+    input: mpsc::Receiver<Vec<u8>>,
+    poller: Arc<polling::Poller>,
+) {
+    use alacritty_terminal::event::OnResize;
+    use alacritty_terminal::tty::EventedReadWrite;
+    use polling::{Event as Interest, Events, PollMode};
+
+    let mut interest = Interest::readable(0);
+    // SAFETY: el PTY se da de baja antes de soltarlo, al final de la función.
+    if unsafe { pty.register(&poller, interest, PollMode::Level) }.is_err() {
+        return shared.emit(TermEvent::Exit(None));
+    }
+    let mut parser = ansi::Processor::<StdSyncHandler>::new();
+    let mut scanner = Scanner::default();
+    let mut buf = vec![0u8; READ_CHUNK];
+    let mut events = Events::new();
+    let mut pending: Vec<u8> = Vec::new();
+    // Quedó salida sin leer por el límite de cada bloqueo: no hay que esperar.
+    let mut more = false;
+    let mut exit = None;
+
+    // Lee lo disponible (la tubería devuelve 0 cuando está vacía, no al cerrarse).
+    let mut read = |pty: &mut Pty, parser: &mut ansi::Processor<StdSyncHandler>| {
+        let mut processed = 0;
+        let mut guard = None;
+        while processed < MAX_PER_LOCK {
+            match pty.reader().read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let t = guard.get_or_insert_with(|| term.lock());
+                    feed(&buf[..n], t, parser, &mut scanner, &shared);
+                    processed += n;
+                }
+            }
+        }
+        drop(guard);
+        output_seen(processed, parser, &shared);
+        processed >= MAX_PER_LOCK
+    };
+
+    loop {
+        if shared.shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        let timeout = if more {
+            Duration::ZERO
+        } else {
+            read_timeout(&parser)
+        };
+        events.clear();
+        if let Err(e) = poller.wait(&mut events, Some(timeout))
+            && e.kind() != ErrorKind::Interrupted
+        {
+            break;
+        }
+
+        if let Some(size) = shared.resize.lock().unwrap().take() {
+            pty.on_resize(size);
+        }
+        pending.extend(input.try_iter().flatten());
+        if !pending.is_empty() {
+            let n = pty.writer().write(&pending).unwrap_or(0);
+            pending.drain(..n);
+        }
+
+        more = read(&mut pty, &mut parser);
+
+        if let Some(d) = parser.sync_timeout().sync_timeout()
+            && Instant::now() >= d
+        {
+            parser.stop_sync(&mut *term.lock());
+            shared.wake();
+        }
+
+        if let Some(ChildEvent::Exited(status)) = pty.next_child_event() {
+            // Lo último que escribió antes de salir.
+            let limit = Instant::now() + Duration::from_millis(300);
+            while read(&mut pty, &mut parser) || Instant::now() < limit {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            exit = Some(status.and_then(|s| s.code()));
+            break;
+        }
+
+        let writable = !pending.is_empty();
+        if writable != interest.writable {
+            interest.writable = writable;
+            let _ = pty.reregister(&poller, interest, PollMode::Level);
+        }
+    }
+    let _ = pty.deregister(&poller);
+    if let Some(code) = exit {
+        shared.wake();
+        shared.emit(TermEvent::Exit(code));
+    }
 }
 
 fn feed(
@@ -517,18 +718,7 @@ pub mod testing {
             };
             let (events, events_rx) = async_channel::unbounded();
             let (input, input_rx) = mpsc::channel();
-            let shared = Arc::new(Shared {
-                events,
-                input,
-                wake_pending: AtomicBool::new(false),
-                shutdown: AtomicBool::new(false),
-                last_output_ms: AtomicI64::new(0),
-                streak_start_ms: AtomicI64::new(0),
-                last_input_ms: AtomicI64::new(0),
-                size: Mutex::new(size),
-                theme: RwLock::new(Theme::by_id("larva")),
-                blocks: Mutex::new(Blocks::default()),
-            });
+            let shared = Arc::new(Shared::new(events, input, size, Theme::by_id("larva")));
             Self {
                 term: Term::new(Config::default(), &size, Listener(shared.clone())),
                 shared,
@@ -655,6 +845,7 @@ mod tests {
         false
     }
 
+    #[cfg(unix)]
     fn spawn_sh() -> (Terminal, async_channel::Receiver<TermEvent>) {
         Terminal::spawn(SpawnOptions {
             shell: Some("/bin/sh".into()),
@@ -682,6 +873,7 @@ mod tests {
         term.bounds_to_string(start, end)
     }
 
+    #[cfg(unix)]
     #[test]
     fn real_pty_runs_resizes_and_exits() {
         let (t, rx) = spawn_sh();
@@ -699,6 +891,7 @@ mod tests {
         assert!(t.activity().last_output_ms > 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn dropping_the_terminal_kills_the_shell() {
         let (t, _rx) = spawn_sh();
@@ -712,6 +905,7 @@ mod tests {
         assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "el shell sigue vivo");
     }
 
+    #[cfg(unix)]
     #[test]
     fn dropping_the_terminal_kills_the_foreground_job() {
         let (t, rx) = spawn_sh();
@@ -736,6 +930,92 @@ mod tests {
         assert_ne!(unsafe { libc::kill(job, 0) }, 0, "el trabajo sigue vivo");
     }
 
+    #[cfg(windows)]
+    fn spawn_windows(
+        shell: &str,
+        shell_dir: Option<PathBuf>,
+    ) -> (Terminal, async_channel::Receiver<TermEvent>) {
+        Terminal::spawn(SpawnOptions {
+            shell: Some(shell.into()),
+            cwd: std::env::current_dir().ok(),
+            scrollback: 1000,
+            theme: Theme::by_id("larva"),
+            cursor_blink: false,
+            cursor: CursorShape::Block,
+            shell_dir,
+            extra_env: vec![],
+        })
+        .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conpty_runs_resizes_and_exits() {
+        let (t, rx) = spawn_windows("cmd.exe", None);
+        assert!(t.foreground().is_some_and(|p| p > 0));
+        t.resize(TermSize {
+            columns: 101,
+            lines: 33,
+            cell_width: 8.0,
+            cell_height: 18.0,
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        // `^` desaparece en la salida: así no vale el eco de lo tecleado.
+        t.write(b"mode con & echo ma^rca\r".to_vec());
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !screen(&t).contains("marca") && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let text = screen(&t);
+        assert!(text.contains("marca"), "{text}");
+        assert!(
+            text.contains("101"),
+            "el tamaño no llegó a la consola:\n{text}"
+        );
+        t.write(b"exit 7\r".to_vec());
+        assert!(wait_for(&rx, |e| matches!(e, TermEvent::Exit(Some(7)))));
+    }
+
+    /// Informativa: depende de que ConPTY deje pasar las secuencias OSC 133.
+    /// `cargo test -- --ignored powershell_integration`
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn powershell_integration_marks_blocks() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("shell");
+        let (t, rx) = spawn_windows(&shell::launch(None, None).program, Some(dir));
+        let editing = |t: &Terminal| {
+            t.blocks()
+                .current()
+                .is_some_and(|b| b.state == BlockState::Editing)
+        };
+        let limit = Instant::now() + Duration::from_secs(30);
+        while !editing(&t) && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(editing(&t), "no llegó la marca del prompt:\n{}", screen(&t));
+        std::thread::sleep(Duration::from_millis(300));
+        t.write("echo 'añ ok'; cmd /c exit 3\r".to_string().into_bytes());
+        while !t
+            .blocks()
+            .get(1)
+            .is_some_and(|b| matches!(b.state, BlockState::Finished(_)))
+            && Instant::now() < limit
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        {
+            let blocks = t.blocks();
+            let b = blocks.get(1).expect("primer bloque");
+            assert_eq!(b.state, BlockState::Finished(Some(3)), "{}", screen(&t));
+            assert_eq!(b.command, "echo 'añ ok'; cmd /c exit 3");
+        }
+        assert!(wait_for(&rx, |e| matches!(e, TermEvent::Cwd(_))));
+        t.write(b"exit\r".to_vec());
+        assert!(wait_for(&rx, |e| matches!(e, TermEvent::Exit(_))));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn zsh_integration_marks_blocks() {
         let zsh = "/bin/zsh";

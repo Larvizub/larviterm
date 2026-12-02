@@ -456,8 +456,13 @@ impl SessionsPanel {
                     })),
             )
             .child(
-                icon_button("sessions-close", Icon::Close, "Cerrar ⇧⌘H", theme)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SessionsEvent::Close))),
+                icon_button(
+                    "sessions-close",
+                    Icon::Close,
+                    crate::actions::with_key("Cerrar", "cmd-shift-h"),
+                    theme,
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SessionsEvent::Close))),
             )
     }
 

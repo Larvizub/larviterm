@@ -5,6 +5,7 @@
 //! mal. Por eso solo redactan los agentes a los que sabemos quitarles todo eso.
 
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -294,7 +295,7 @@ fn read_codex(stdout: &[u8]) -> (String, Option<String>) {
 /// Orden que corre fuera del repositorio. Algún agente se fía de `PWD` antes que
 /// de la carpeta en la que está.
 fn isolated(program: &Path, workdir: &Path) -> Command {
-    let mut c = Command::new(program);
+    let mut c = crate::platform::command(program);
     c.current_dir(workdir)
         .env("PWD", workdir)
         .env("PATH", env::user_path());
@@ -376,13 +377,14 @@ fn run(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> std::io::Result<Output> {
-    let mut child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // En su grupo, para poder terminar también lo que lance.
-        .process_group(0)
-        .spawn()?;
+        .stderr(Stdio::piped());
+    // En su grupo, para poder terminar también lo que lance.
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn()?;
     let mut stdin = child.stdin.take().expect("stdin con tubería");
     let text = input.to_string();
     std::thread::spawn(move || {
@@ -416,7 +418,21 @@ fn run(
     })
 }
 
+/// Termina el agente y lo que haya lanzado.
+#[cfg(windows)]
+fn stop(child: &mut Child) {
+    // `/T` alcanza también a los procesos que haya lanzado.
+    let _ = crate::platform::command("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Termina el agente y lo que haya lanzado; si no obedece, a la fuerza.
+#[cfg(unix)]
 fn stop(child: &mut Child) {
     let group = -(child.id() as i32);
     unsafe { libc::kill(group, libc::SIGTERM) };
@@ -622,6 +638,7 @@ no es json
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn big_outputs_and_slow_agents_do_not_block() {
         let sh = |script: &str| {

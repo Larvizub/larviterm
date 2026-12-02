@@ -347,8 +347,54 @@ impl Render for Palette {
     }
 }
 
-/// `cmd-shift-d` → `⇧⌘D`
+/// `cmd-shift-d` → `⇧⌘D` en macOS; `ctrl-shift-d` → `Ctrl+Mayús+D` en Windows.
 pub fn pretty_keys(binding: &str) -> String {
+    if cfg!(target_os = "macos") {
+        mac_keys(binding)
+    } else {
+        windows_keys(binding)
+    }
+}
+
+/// Como los muestra Windows en español.
+fn windows_keys(binding: &str) -> String {
+    let (mods, key) = match binding.rsplit_once('-') {
+        Some((m, k)) if !k.is_empty() => (m, k),
+        Some((m, _)) => (m.trim_end_matches('-'), "-"),
+        None => ("", binding),
+    };
+    let mut out: Vec<String> = [
+        ("ctrl", "Ctrl"),
+        ("alt", "Alt"),
+        ("shift", "Mayús"),
+        ("cmd", "Win"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| mods.split('-').any(|m| m == *name))
+    .map(|(_, label)| label.to_string())
+    .collect();
+    out.push(match key {
+        "left" => "←".into(),
+        "right" => "→".into(),
+        "up" => "↑".into(),
+        "down" => "↓".into(),
+        "enter" => "Entrar".into(),
+        "escape" => "Esc".into(),
+        "pageup" => "RePág".into(),
+        "pagedown" => "AvPág".into(),
+        "home" => "Inicio".into(),
+        "end" => "Fin".into(),
+        "insert" => "Insert".into(),
+        "delete" => "Supr".into(),
+        "backspace" => "Retroceso".into(),
+        "space" => "Espacio".into(),
+        "tab" => "Tab".into(),
+        k => k.to_uppercase(),
+    });
+    out.join("+")
+}
+
+fn mac_keys(binding: &str) -> String {
     let (mut mods, key) = match binding.rsplit_once('-') {
         Some((m, k)) if !k.is_empty() => (m, k),
         // «cmd--»: la tecla es el propio guion.
@@ -400,8 +446,12 @@ mod tests {
 
     #[test]
     fn keys() {
-        assert_eq!(pretty_keys("cmd-shift-d"), "⇧⌘D");
-        assert_eq!(pretty_keys("cmd--"), "⌘-");
-        assert_eq!(pretty_keys("ctrl-alt-cmd-left"), "⌃⌥⌘←");
+        assert_eq!(mac_keys("cmd-shift-d"), "⇧⌘D");
+        assert_eq!(mac_keys("cmd--"), "⌘-");
+        assert_eq!(mac_keys("ctrl-alt-cmd-left"), "⌃⌥⌘←");
+        assert_eq!(windows_keys("ctrl-shift-d"), "Ctrl+Mayús+D");
+        assert_eq!(windows_keys("ctrl--"), "Ctrl+-");
+        assert_eq!(windows_keys("alt-shift-pagedown"), "Alt+Mayús+AvPág");
+        assert_eq!(windows_keys("f11"), "F11");
     }
 }

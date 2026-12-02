@@ -304,7 +304,8 @@ impl TerminalView {
                     let code = code.map_or("una señal".into(), |c| format!("el código {c}"));
                     self.error = Some(
                         format!(
-                            "El shell terminó al arrancar con {code}. Revisa `terminal.shell` en la configuración (⌘,)."
+                            "El shell terminó al arrancar con {code}. Revisa `terminal.shell` en la configuración ({}).",
+                            crate::actions::label("cmd-,")
                         )
                         .into(),
                     );
@@ -522,7 +523,7 @@ impl TerminalView {
             MouseButton::Middle => Button::Middle,
             _ => return,
         };
-        if event.modifiers.platform && button == Button::Left {
+        if event.modifiers.secondary() && button == Button::Left {
             if let Some(link) = self.link_under(event.position) {
                 cx.open_url(&link.url);
             }
@@ -639,7 +640,7 @@ impl TerminalView {
         }
         let link = event
             .modifiers
-            .platform
+            .secondary()
             .then(|| self.link_under(event.position))
             .flatten();
         let (row, ..) = self.geometry.cell_at(event.position);
@@ -669,7 +670,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         let position = window.mouse_position();
-        let link = (event.modifiers.platform && self.geometry.bounds.contains(&position))
+        let link = (event.modifiers.secondary() && self.geometry.bounds.contains(&position))
             .then(|| self.link_under(position))
             .flatten();
         if link != self.hovered_link {

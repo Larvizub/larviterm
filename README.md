@@ -1,13 +1,13 @@
 # Larviterm
 
-Terminal nativa para macOS escrita en Rust. Interfaz dibujada por GPU (Metal,
-con [GPUI](https://www.gpui.rs)), emulación VT de
+Terminal nativa para macOS y Windows escrita en Rust. Interfaz dibujada por GPU
+(Metal o DirectX, con [GPUI](https://www.gpui.rs)), emulación VT de
 [alacritty_terminal](https://crates.io/crates/alacritty_terminal), espacios de
 trabajo divisibles y detección de agentes de IA con estadísticas de uso.
 
 De los agentes se guardan metadatos (tokens, modelo, proyecto, hora) y, si usas el
 historial de sesiones, un índice privado con el texto de tus conversaciones para
-poder buscarlas; se puede desactivar. Nada de eso sale de tu Mac. La app solo usa la
+poder buscarlas; se puede desactivar. Nada de eso sale de tu equipo. La app solo usa la
 red a través de `git` y `gh` (al subir, traer o consultar GitHub) y de tu agente si
 pulsas «Redactar».
 
@@ -22,6 +22,33 @@ cp -R dist/Larviterm.app /Applications/
 No hace falta Xcode completo, basta con las Command Line Tools: los shaders se
 compilan al arrancar. La firma es ad-hoc, válida en la máquina donde se compila;
 para distribuir la app hay que firmarla con un Developer ID y notarizarla.
+
+### Windows (en pruebas)
+
+Descarga `Larviterm-<versión>-windows-x64.zip` de
+[Releases](https://github.com/Larvizub/larviterm/releases), descomprímelo donde
+quieras y abre `Larviterm.exe`. Necesita Windows 10 (1809) o posterior, de 64 bits.
+Deja `conpty.dll` y `OpenConsole.exe` junto al ejecutable: son la consola de Windows
+Terminal, más nueva que la del sistema.
+
+El ejecutable no está firmado, así que SmartScreen avisará la primera vez («Más
+información» → «Ejecutar de todas formas»).
+
+Para compilarla: Rust (`rustup`), Visual Studio Build Tools con el SDK de Windows
+(trae `fxc.exe`, que compila los shaders) y `cargo build --release`. La compilación
+para Windows está en `.github/workflows/windows.yml`.
+
+En Windows:
+
+- El shell por defecto es PowerShell 7 (`pwsh`), o Windows PowerShell si no está;
+  se cambia en `terminal.shell`. Los bloques de comandos funcionan con las dos.
+- Los atajos siguen a Windows Terminal: Ctrl pertenece al programa del panel, y
+  los de la app usan Ctrl+Mayús o Alt (Ctrl+Mayús+P, Ctrl+Mayús+D, Alt+flechas…).
+  Ninguno usa Ctrl+Alt, que en teclados en español es AltGr. La lista completa
+  está en Configuración → Atajos.
+- No hay barra de menús: todo está en la paleta de comandos.
+- Los datos van en `%APPDATA%\Larviterm` y la configuración en
+  `%USERPROFILE%\.config\larviterm\config.toml`.
 
 ## Qué hace
 
@@ -182,6 +209,11 @@ uso, sin escribir contraseñas en la app. Lo gestiona la herramienta oficial `gh
 
 ⌘ + clic abre enlaces. ⇧ + arrastrar selecciona aunque el programa capture el ratón.
 
+En Windows cambian (Configuración → Atajos los muestra todos): Ctrl+Mayús+C / V
+copian y pegan (también Ctrl+V), Ctrl+Mayús+T pestaña nueva, Ctrl+Mayús+W cerrar
+panel, Alt+flechas moverse entre paneles, Alt+Mayús+flechas redimensionarlos,
+F11 pantalla completa y Ctrl + clic abre enlaces.
+
 ## Configuración
 
 ⌘, abre la pantalla de configuración. Todo se guarda en
@@ -225,19 +257,23 @@ src/commands/      biblioteca de comandos y catálogo de fábrica
 src/editor/        texto, historial, resaltado, lectura y guardado
 src/files/         árbol, iconos, marcas de git, búsqueda y operaciones
 src/terminal/      PTY, emulador, bloques, teclado, ratón y dibujo
-src/agents/        detección por proceso (libproc, sysctl)
+src/agents/        detección por proceso (libproc y sysctl; en Windows, sysinfo)
 src/usage/         índice SQLite, lectores, precios e informes
 src/sessions/      índice del historial (FTS5) y lectores por agente
 src/git/           estado, diff, historial, operaciones y GitHub
 src/ui/            ventana, paleta, estadísticas, cambios, sesiones y configuración
+src/platform.rs    lo que depende del sistema (ventana, papelera, programas)
 shell/zsh/         integración OSC 133
+shell/pwsh/        lo mismo para PowerShell (Windows)
 ```
 
 ## Límites conocidos
 
 - El editor no ajusta líneas largas, no tiene varios cursores ni servidor de
   lenguaje (LSP). Las gramáticas son las de Sublime/bat (`syntect` y `two-face`).
-- Probada en macOS 27 con Apple Silicon.
+- Probada en macOS 27 con Apple Silicon. La versión de Windows está en pruebas.
+- En Windows, los comandos de fábrica están pensados para zsh y bash: en PowerShell
+  algunos no funcionan tal cual.
 - El lector de Codex sigue su formato documentado, pero no se ha contrastado con
   registros reales con consumo.
 - Crear pull requests y publicar repositorios usa `gh`; no se ha probado contra un

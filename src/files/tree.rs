@@ -199,6 +199,7 @@ mod tests {
         assert_eq!(scan(&root, &expanded).len(), 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn symlink_loops_end() {
         let (_d, root) = setup();

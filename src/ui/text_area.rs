@@ -13,6 +13,7 @@ use gpui::{
 
 use super::blink::Blink;
 use super::edit::EditBuffer;
+use crate::actions::text;
 use crate::theme::{ActiveTheme, alpha, hex};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,20 +156,20 @@ impl TextArea {
         let mut changed = false;
         let b = &mut self.buffer;
         match key {
-            "enter" if m.platform => cx.emit(AreaEvent::Submit),
+            "enter" if text::command(&m) => cx.emit(AreaEvent::Submit),
             "enter" => {
                 b.insert("\n");
                 changed = true;
             }
             "escape" => cx.emit(AreaEvent::Cancel),
-            "up" if m.platform => b.move_to(0, m.shift),
-            "down" if m.platform => b.move_to(len, m.shift),
+            "up" if text::line(&m) => b.move_to(0, m.shift),
+            "down" if text::line(&m) => b.move_to(len, m.shift),
             "up" => self.vertical(false, m.shift),
             "down" => self.vertical(true, m.shift),
             "left" => {
-                let to = if m.platform {
+                let to = if text::line(&m) {
                     b.line_start(cursor)
-                } else if m.alt {
+                } else if text::word(&m) {
                     b.word_left(cursor)
                 } else {
                     b.left(m.shift)
@@ -176,23 +177,25 @@ impl TextArea {
                 b.move_to(to, m.shift);
             }
             "right" => {
-                let to = if m.platform {
+                let to = if text::line(&m) {
                     b.line_end(cursor)
-                } else if m.alt {
+                } else if text::word(&m) {
                     b.word_right(cursor)
                 } else {
                     b.right(m.shift)
                 };
                 b.move_to(to, m.shift);
             }
+            "home" if text::document(&m) => b.move_to(0, m.shift),
+            "end" if text::document(&m) => b.move_to(len, m.shift),
             "home" => b.move_to(b.line_start(cursor), m.shift),
             "end" => b.move_to(b.line_end(cursor), m.shift),
-            "a" if m.control => b.move_to(b.line_start(cursor), false),
-            "e" if m.control => b.move_to(b.line_end(cursor), false),
+            "a" if text::emacs(&m) => b.move_to(b.line_start(cursor), false),
+            "e" if text::emacs(&m) => b.move_to(b.line_end(cursor), false),
             "backspace" => {
-                let to = if m.platform {
+                let to = if text::line(&m) {
                     b.line_start(cursor)
-                } else if m.alt {
+                } else if text::word(&m) {
                     b.word_left(cursor)
                 } else {
                     b.prev(cursor)
@@ -204,8 +207,8 @@ impl TextArea {
                 b.delete_to(b.next(cursor));
                 changed = true;
             }
-            "a" if m.platform => b.select_all(),
-            "c" | "x" if m.platform => {
+            "a" if text::command(&m) => b.select_all(),
+            "c" | "x" if text::command(&m) => {
                 if !b.selection.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(b.selected().to_string()));
                     if key == "x" {
@@ -214,7 +217,7 @@ impl TextArea {
                     }
                 }
             }
-            "v" if m.platform => {
+            "v" if text::command(&m) => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
                     b.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
                     changed = true;

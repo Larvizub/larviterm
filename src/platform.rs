@@ -1,96 +1,232 @@
-//! Lo poco de AppKit que GPUI 0.2 no expone: arrastrar la ventana desde una
-//! barra propia, y avisar en el Dock.
+//! Lo que GPUI 0.2 no expone y depende del sistema: arrastrar la ventana, avisar
+//! en el Dock o la barra de tareas, la papelera y lanzar programas auxiliares.
 
-use gpui::{App, Window};
-use objc::rc::StrongPtr;
-use objc::runtime::Object;
-use objc::{class, msg_send, sel, sel_impl};
+use std::ffi::OsStr;
+use std::process::Command;
 
-type Id = *mut Object;
+#[cfg(target_os = "macos")]
+pub use mac::*;
+#[cfg(windows)]
+pub use win::*;
 
-/// Empieza a mover la ventana con el clic en curso.
-pub fn drag_window(window: &Window, cx: &App) {
-    // SAFETY: se llama en el hilo principal, atendiendo un evento de ratón.
-    let event = unsafe {
-        let app: Id = msg_send![class!(NSApplication), sharedApplication];
-        let event: Id = msg_send![app, currentEvent];
-        if event.is_null() {
-            return;
+/// Programa auxiliar (git, gh, agentes) que corre sin terminal propia.
+///
+/// En Windows busca también los `.cmd` de npm y evita que cada llamada abra
+/// una ventana de consola.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let program = program.as_ref();
+        let mut c = Command::new(which(program).unwrap_or_else(|| program.into()));
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    }
+    #[cfg(not(windows))]
+    Command::new(program)
+}
+
+/// Ruta completa de un programa del PATH, con las extensiones de Windows.
+#[cfg(windows)]
+pub fn which(program: &OsStr) -> Option<std::path::PathBuf> {
+    let path = std::path::Path::new(program);
+    if path.components().count() > 1 || path.extension().is_some() {
+        return None;
+    }
+    let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    std::env::split_paths(&std::env::var_os("PATH")?).find_map(|dir| {
+        exts.split(';')
+            .filter(|e| !e.is_empty())
+            .map(|ext| dir.join(path).with_extension(ext.trim_start_matches('.')))
+            .find(|p| p.is_file())
+    })
+}
+
+/// Nombre del gestor de archivos del sistema, para los menús.
+pub const FILE_MANAGER: &str = if cfg!(windows) {
+    "el Explorador"
+} else {
+    "Finder"
+};
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use gpui::{App, Window};
+    use objc::rc::StrongPtr;
+    use objc::runtime::Object;
+    use objc::{class, msg_send, sel, sel_impl};
+
+    type Id = *mut Object;
+
+    /// Empieza a mover la ventana con el clic en curso.
+    pub fn drag_window(window: &Window, cx: &App) {
+        // SAFETY: se llama en el hilo principal, atendiendo un evento de ratón.
+        let event = unsafe {
+            let app: Id = msg_send![class!(NSApplication), sharedApplication];
+            let event: Id = msg_send![app, currentEvent];
+            if event.is_null() {
+                return;
+            }
+            // AppKit lanza una excepción si el evento no es el clic que inicia el arrastre.
+            const LEFT_MOUSE_DOWN: u64 = 1;
+            let kind: u64 = msg_send![event, type];
+            if kind != LEFT_MOUSE_DOWN {
+                return;
+            }
+            StrongPtr::retain(event)
+        };
+        // AppKit puede volver a llamar a GPUI mientras mueve la ventana: hay que
+        // salir antes del manejador actual.
+        window
+            .spawn(cx, async move |_| unsafe {
+                let ns_window: Id = msg_send![*event, window];
+                if !ns_window.is_null() {
+                    let _: () = msg_send![ns_window, performWindowDragWithEvent: *event];
+                }
+            })
+            .detach();
+    }
+
+    /// Salto único del icono en el Dock (solo si la app no está en primer plano).
+    pub fn request_attention() {
+        const INFORMATIONAL: u64 = 10;
+        // SAFETY: GPUI ejecuta las tareas de la interfaz en el hilo principal.
+        unsafe {
+            let app: Id = msg_send![class!(NSApplication), sharedApplication];
+            let _: i64 = msg_send![app, requestUserAttention: INFORMATIONAL];
         }
-        // AppKit lanza una excepción si el evento no es el clic que inicia el arrastre.
-        const LEFT_MOUSE_DOWN: u64 = 1;
-        let kind: u64 = msg_send![event, type];
-        if kind != LEFT_MOUSE_DOWN {
-            return;
+    }
+
+    /// Número sobre el icono del Dock; 0 lo quita.
+    pub fn set_badge(count: usize) {
+        // SAFETY: hilo principal; la cadena se libera al final del bloque.
+        unsafe {
+            let app: Id = msg_send![class!(NSApplication), sharedApplication];
+            let tile: Id = msg_send![app, dockTile];
+            if count == 0 {
+                let _: () = msg_send![tile, setBadgeLabel: std::ptr::null_mut::<Object>()];
+                return;
+            }
+            let text = std::ffi::CString::new(count.to_string()).unwrap();
+            let label: Id = msg_send![class!(NSString), alloc];
+            let label: Id = msg_send![label, initWithUTF8String: text.as_ptr()];
+            let label = StrongPtr::new(label);
+            let _: () = msg_send![tile, setBadgeLabel: *label];
         }
-        StrongPtr::retain(event)
+    }
+
+    /// Mueve un archivo o carpeta a la papelera.
+    pub fn trash(path: &std::path::Path) -> Result<(), String> {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| "Ruta no válida.".to_string())?;
+        // SAFETY: NSFileManager admite llamadas desde cualquier hilo; el bloque de
+        // autorelease libera los objetos temporales.
+        unsafe {
+            objc::rc::autoreleasepool(|| {
+                let manager: Id = msg_send![class!(NSFileManager), defaultManager];
+                let len = raw.as_bytes().len();
+                let text: Id = msg_send![manager, stringWithFileSystemRepresentation: raw.as_ptr() length: len];
+                let url: Id = msg_send![class!(NSURL), fileURLWithPath: text];
+                let null = std::ptr::null_mut::<Id>();
+                let ok: objc::runtime::BOOL =
+                    msg_send![manager, trashItemAtURL: url resultingItemURL: null error: null];
+                if ok == objc::runtime::YES {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "No se pudo mover a la papelera: {}",
+                        path.display()
+                    ))
+                }
+            })
+        }
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
+        SHFileOperationW,
     };
-    // AppKit puede volver a llamar a GPUI mientras mueve la ventana: hay que
-    // salir antes del manejador actual.
-    window
-        .spawn(cx, async move |_| unsafe {
-            let ns_window: Id = msg_send![*event, window];
-            if !ns_window.is_null() {
-                let _: () = msg_send![ns_window, performWindowDragWithEvent: *event];
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetForegroundWindow,
+        GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    /// La ventana visible de este proceso (Larviterm solo abre una).
+    fn own_window() -> Option<HWND> {
+        unsafe extern "system" fn visit(hwnd: HWND, found: LPARAM) -> i32 {
+            let mut pid = 0u32;
+            // SAFETY: `found` apunta al `Option<HWND>` de `own_window`.
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                if pid == std::process::id() && IsWindowVisible(hwnd) != 0 {
+                    *(found as *mut Option<HWND>) = Some(hwnd);
+                    return 0;
+                }
             }
-        })
-        .detach();
-}
-
-/// Salto único del icono en el Dock (solo si la app no está en primer plano).
-pub fn request_attention() {
-    const INFORMATIONAL: u64 = 10;
-    // SAFETY: GPUI ejecuta las tareas de la interfaz en el hilo principal.
-    unsafe {
-        let app: Id = msg_send![class!(NSApplication), sharedApplication];
-        let _: i64 = msg_send![app, requestUserAttention: INFORMATIONAL];
-    }
-}
-
-/// Número sobre el icono del Dock; 0 lo quita.
-pub fn set_badge(count: usize) {
-    // SAFETY: hilo principal; la cadena se libera al final del bloque.
-    unsafe {
-        let app: Id = msg_send![class!(NSApplication), sharedApplication];
-        let tile: Id = msg_send![app, dockTile];
-        if count == 0 {
-            let _: () = msg_send![tile, setBadgeLabel: std::ptr::null_mut::<Object>()];
-            return;
+            1
         }
-        let text = std::ffi::CString::new(count.to_string()).unwrap();
-        let label: Id = msg_send![class!(NSString), alloc];
-        let label: Id = msg_send![label, initWithUTF8String: text.as_ptr()];
-        let label = StrongPtr::new(label);
-        let _: () = msg_send![tile, setBadgeLabel: *label];
+        let mut found: Option<HWND> = None;
+        // SAFETY: la retrollamada solo escribe en `found` mientras dura la llamada.
+        unsafe { EnumWindows(Some(visit), &mut found as *mut _ as LPARAM) };
+        found
     }
-}
 
-/// Mueve un archivo o carpeta a la papelera.
-pub fn trash(path: &std::path::Path) -> Result<(), String> {
-    use std::os::unix::ffi::OsStrExt;
-    let raw = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| "Ruta no válida.".to_string())?;
-    // SAFETY: NSFileManager admite llamadas desde cualquier hilo; el bloque de
-    // autorelease libera los objetos temporales.
-    unsafe {
-        objc::rc::autoreleasepool(|| {
-            let manager: Id = msg_send![class!(NSFileManager), defaultManager];
-            let len = raw.as_bytes().len();
-            let text: Id =
-                msg_send![manager, stringWithFileSystemRepresentation: raw.as_ptr() length: len];
-            let url: Id = msg_send![class!(NSURL), fileURLWithPath: text];
-            let null = std::ptr::null_mut::<Id>();
-            let ok: objc::runtime::BOOL =
-                msg_send![manager, trashItemAtURL: url resultingItemURL: null error: null];
-            if ok == objc::runtime::YES {
-                Ok(())
-            } else {
-                Err(format!(
-                    "No se pudo mover a la papelera: {}",
-                    path.display()
-                ))
+    /// Parpadeo del botón en la barra de tareas hasta que la ventana se active.
+    pub fn request_attention() {
+        let Some(hwnd) = own_window() else { return };
+        // SAFETY: ventana de este proceso; la estructura vive durante la llamada.
+        unsafe {
+            if GetForegroundWindow() == hwnd {
+                return;
             }
-        })
+            let info = FLASHWINFO {
+                cbSize: size_of::<FLASHWINFO>() as u32,
+                hwnd,
+                dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+                uCount: 0,
+                dwTimeout: 0,
+            };
+            FlashWindowEx(&info);
+        }
+    }
+
+    /// En Windows el aviso es el parpadeo de `request_attention`.
+    pub fn set_badge(_count: usize) {}
+
+    /// Mueve un archivo o carpeta a la papelera de reciclaje.
+    pub fn trash(path: &std::path::Path) -> Result<(), String> {
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        // Lista terminada en dos ceros, como pide la API.
+        let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
+        from.extend([0, 0]);
+        let mut op = SHFILEOPSTRUCTW {
+            hwnd: std::ptr::null_mut(),
+            wFunc: FO_DELETE,
+            pFrom: from.as_ptr(),
+            pTo: std::ptr::null(),
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as _,
+            fAnyOperationsAborted: 0,
+            hNameMappings: std::ptr::null_mut(),
+            lpszProgressTitle: std::ptr::null(),
+        };
+        // SAFETY: las cadenas viven durante la llamada.
+        let code = unsafe { SHFileOperationW(&mut op) };
+        if code == 0 && op.fAnyOperationsAborted == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "No se pudo mover a la papelera: {}",
+                path.display()
+            ))
+        }
     }
 }
 

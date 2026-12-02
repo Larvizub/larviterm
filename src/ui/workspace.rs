@@ -24,7 +24,7 @@ use super::repo_model::{RepoEvent, RepoModel};
 use super::sessions::{SessionsEvent, SessionsPanel};
 use super::settings::{Section, SettingsEvent, SettingsView};
 use crate::actions::*;
-use crate::agents::{AgentKind, AgentState, Monitor, PaneProcess, process};
+use crate::agents::{AgentKind, AgentState, Monitor, PaneProcess};
 use crate::assets::Icon;
 use crate::config::{self, Config, Settings};
 use crate::git::ops;
@@ -1437,7 +1437,7 @@ impl Root {
                 let t = t.terminal()?;
                 Some(ScanTarget {
                     pane: *id,
-                    master: t.master(),
+                    root: t.foreground()?,
                     activity: t.activity(),
                 })
             })
@@ -1532,7 +1532,11 @@ impl Root {
                 _ => "terminó",
             };
             self.show_toast(
-                format!("{} {verb} en «{place}» · ⌘J para ir", kind.label()),
+                format!(
+                    "{} {verb} en «{place}» · {} para ir",
+                    kind.label(),
+                    crate::actions::label("cmd-j")
+                ),
                 cx,
             );
             if !window_active {
@@ -2775,7 +2779,8 @@ fn now_ms() -> i64 {
 
 struct ScanTarget {
     pane: PaneId,
-    master: Arc<std::fs::File>,
+    /// Grupo en primer plano (Unix) o shell del panel (Windows).
+    root: i32,
     activity: crate::agents::Activity,
 }
 
@@ -2788,16 +2793,12 @@ fn claude_sessions_dir() -> PathBuf {
 }
 
 fn scan(monitor: &Mutex<Monitor>, targets: Vec<ScanTarget>) -> Vec<(PaneId, PaneProcess)> {
-    use std::os::fd::AsRawFd;
     let mut monitor = monitor.lock().unwrap();
     let dir = claude_sessions_dir();
     let now = now_ms();
     let found: Vec<_> = targets
         .into_iter()
-        .filter_map(|t| {
-            let pgid = process::foreground_group(t.master.as_raw_fd())?;
-            Some((t.pane, monitor.inspect(pgid, t.activity, &dir, now)))
-        })
+        .map(|t| (t.pane, monitor.inspect(t.root, t.activity, &dir, now)))
         .collect();
     let alive: HashSet<i32> = found
         .iter()
@@ -2810,23 +2811,34 @@ fn scan(monitor: &Mutex<Monitor>, targets: Vec<ScanTarget>) -> Vec<(PaneId, Pane
 /// Agentes disponibles en las carpetas habituales (las apps de macOS no
 /// heredan el PATH del shell).
 fn installed_agents() -> Vec<AgentKind> {
-    let home = dirs::home_dir().unwrap_or_default();
-    let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    paths.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    paths.extend(
-        [
-            ".local/bin",
-            ".bun/bin",
-            ".cargo/bin",
-            ".npm-global/bin",
-            ".claude/local",
-        ]
-        .map(|p| home.join(p)),
-    );
-    AgentKind::ALL
-        .into_iter()
-        .filter(|k| paths.iter().any(|p| p.join(k.id_command()).is_file()))
-        .collect()
+    // En Windows el PATH ya es el de la cuenta; los de npm son `.cmd`.
+    #[cfg(windows)]
+    {
+        AgentKind::ALL
+            .into_iter()
+            .filter(|k| crate::git::env::find(k.id_command()).is_some())
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let home = dirs::home_dir().unwrap_or_default();
+        let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        paths.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        paths.extend(
+            [
+                ".local/bin",
+                ".bun/bin",
+                ".cargo/bin",
+                ".npm-global/bin",
+                ".claude/local",
+            ]
+            .map(|p| home.join(p)),
+        );
+        AgentKind::ALL
+            .into_iter()
+            .filter(|k| paths.iter().any(|p| p.join(k.id_command()).is_file()))
+            .collect()
+    }
 }

@@ -1,5 +1,13 @@
 # Registro de cambios
 
+## 0.11.0
+
+- Versión para Windows (en pruebas): la terminal usa ConPTY, PowerShell es el shell por defecto y sus bloques de comandos funcionan como en zsh.
+- En Windows los atajos siguen a Windows Terminal (Ctrl+Mayús o Alt) para no quitarle Ctrl a los programas, y ninguno usa Ctrl+Alt, que es AltGr en los teclados en español.
+- Barra de título propia en Windows, con sus botones de minimizar, maximizar y cerrar, y que se puede arrastrar y encajar en los bordes.
+- Detección de agentes en Windows, también de los instalados con npm, y aviso en la barra de tareas cuando uno te necesita.
+- Las ayudas y la lista de atajos muestran las teclas de cada sistema.
+
 ## 0.10.0
 
 - «Redactar» usa el agente de la sesión (Claude Code, Codex u OpenCode) en lugar de siempre Claude Code. Si hay varios abiertos, eliges cuál y se recuerda en cada repositorio; la flecha del botón permite cambiarlo.
