@@ -101,7 +101,8 @@ Las categorías de programas que no tienes instalados no salen en el menú. Si u
 programa captura el ratón, ⇧ clic derecho abre el menú.
 
 **Agentes de IA.** Reconoce por su proceso Claude Code, Codex, OpenCode, Gemini
-CLI, Cursor Agent, Copilot CLI, Aider, Amp, Crush, Droid, Qwen Code y Kiro.
+CLI, Cursor Agent, Copilot CLI, Aider, Amp, Crush, Droid, Qwen Code, Kiro y Kimi
+Code.
 Muestra si trabajan, esperan o te necesitan, su CPU y memoria, y avisa (panel,
 barra lateral y Dock) cuando terminan fuera de tu vista.
 
@@ -114,6 +115,7 @@ usadas, sesiones recientes y tiempo de trabajo dentro de Larviterm.
 | Claude Code | sí | `~/.claude/projects` | el que publica Claude |
 | OpenCode | sí | `opencode.db` (costo que él registra) | por actividad |
 | Codex | sí | `~/.codex/sessions` (costo solo si añades precios) | por actividad |
+| Kimi Code | sí | `~/.kimi-code/sessions` (costo solo si añades precios) | por actividad |
 | Los demás | sí | — | por actividad |
 
 **Uso del plan.** La cabecera de cada agente y la tarjeta inferior muestran cuánto llevas de la sesión (unas 5 horas), cuánto falta para que se
@@ -145,8 +147,8 @@ o Latin-1), saltos de línea, permisos y enlaces, y guarda de forma atómica. Si
 agente cambia el archivo se recarga solo; si tenías cambios sin guardar, eliges. No
 se puede cerrar ni salir perdiendo cambios sin que pregunte. Límite: 10 MB, texto.
 
-**Sesiones (⇧⌘H).** El historial de tus conversaciones con Claude Code, Codex y
-OpenCode, con búsqueda en todo el texto (sin distinguir acentos ni mayúsculas) y
+**Sesiones (⇧⌘H).** El historial de tus conversaciones con Claude Code, Codex,
+OpenCode y Kimi Code, con búsqueda en todo el texto (sin distinguir acentos ni mayúsculas) y
 filtros por agente y carpeta. ↑↓ y ↩ eligen y reanudan (⇧↩ divide); un clic
 muestra cómo empezó, lo último que pediste y su consumo; el doble clic reanuda.
 Con clic derecho se abre a la derecha, abajo o, en Claude Code, bifurcada. Cada una
@@ -158,6 +160,7 @@ Si ya está abierta en un panel, lleva a él en lugar de duplicarla.
 | Claude Code | `claude --resume <id>` (en la carpeta donde empezó) |
 | Codex | `codex resume <id>` |
 | OpenCode | `opencode --session <id>` |
+| Kimi Code | `kimi --session <id>` |
 
 El índice guarda texto de tus conversaciones: se crea al abrir el panel por
 primera vez, solo tu usuario puede leerlo y no sale de la Mac. Se desactiva, y se

@@ -3,6 +3,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod kimi;
 pub mod opencode;
 pub mod pricing;
 pub mod report;
@@ -61,6 +62,7 @@ pub struct Sources {
     pub claude: PathBuf,
     pub codex: PathBuf,
     pub opencode: PathBuf,
+    pub kimi: PathBuf,
 }
 
 impl Sources {
@@ -81,6 +83,7 @@ impl Sources {
             opencode: env("XDG_DATA_HOME")
                 .unwrap_or_else(|| home.join(".local/share"))
                 .join("opencode/opencode.db"),
+            kimi: kimi::home().join("sessions"),
         }
     }
 }
@@ -207,9 +210,13 @@ pub fn index_all(
     for (root, kind) in [
         (&sources.claude, Kind::Claude),
         (&sources.codex, Kind::Codex),
+        (&sources.kimi, Kind::Kimi),
     ] {
         for entry in WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
             if entry.path().extension().is_none_or(|e| e != "jsonl") {
+                continue;
+            }
+            if matches!(kind, Kind::Kimi) && entry.file_name() != "wire.jsonl" {
                 continue;
             }
             // Del archivo y no de la carpeta: en Windows la entrada de la carpeta
@@ -259,6 +266,7 @@ pub fn index_all(
 enum Kind {
     Claude,
     Codex,
+    Kimi,
 }
 
 fn index_file(
@@ -276,6 +284,10 @@ fn index_file(
         state = FileState::default();
     }
     let mut codex: codex::CodexState = serde_json::from_str(&state.extra).unwrap_or_default();
+    let kimi = match kind {
+        Kind::Kimi => kimi::Origin::of(Path::new(path)).unwrap_or_default(),
+        _ => kimi::Origin::default(),
+    };
     let mut file = File::open(path)?;
     file.seek(SeekFrom::Start(state.offset))?;
     let mut reader = BufReader::with_capacity(1 << 20, file);
@@ -308,6 +320,16 @@ fn index_file(
                         changed = true;
                     }
                 }
+                Kind::Kimi => {
+                    let (event, tool) = kimi::parse_line(&line, &kimi);
+                    if let Some(event) = event {
+                        store.upsert_event(&event, prices)?;
+                        changed = true;
+                    }
+                    if let Some(tool) = tool {
+                        store.insert_tool(&tool)?;
+                    }
+                }
             }
         }
     })();
@@ -319,7 +341,7 @@ fn index_file(
     state.mtime_ns = mtime_ns;
     state.extra = match kind {
         Kind::Codex => serde_json::to_string(&codex)?,
-        Kind::Claude => String::new(),
+        Kind::Claude | Kind::Kimi => String::new(),
     };
     store.set_file_state(path, &state)?;
     store.conn.execute_batch("COMMIT")?;
@@ -377,6 +399,7 @@ mod tests {
             claude: dir.path().join("claude"),
             codex: dir.path().join("codex"),
             opencode: dir.path().join("none.db"),
+            kimi: dir.path().join("kimi"),
         };
         std::fs::create_dir_all(sources.claude.join("proj")).unwrap();
         (dir, sources, Store::in_memory())
@@ -443,12 +466,47 @@ mod tests {
     }
 
     #[test]
+    fn kimi_sessions_and_subagents() {
+        let (_d, src, mut s) = setup();
+        let p = PriceTable::default();
+        let session = src.kimi.join("wd_tienda_1/session_a");
+        let record = |agent: &str, time: i64, out: u64| {
+            format!(
+                r#"{{"type":"usage.record","agentId":"{agent}","model":"kimi-code/k3","usage":{{"inputOther":1,"output":{out},"inputCacheRead":0,"inputCacheCreation":0}},"usageScope":"turn","time":{time}}}"#
+            ) + "\n"
+        };
+        for (agent, out) in [("main", 5), ("agent-1", 7)] {
+            let dir = session.join("agents").join(agent);
+            std::fs::create_dir_all(dir.join("blobs")).unwrap();
+            std::fs::write(dir.join("wire.jsonl"), record(agent, 10, out)).unwrap();
+            // Otros archivos de la sesión no son registros de consumo.
+            std::fs::write(dir.join("blobs/x.jsonl"), record(agent, 99, 1000)).unwrap();
+        }
+        std::fs::write(session.join("state.json"), r#"{"cwd":"/p/tienda"}"#).unwrap();
+        assert!(index_all(&mut s, &src, &p, |_| {}).unwrap());
+        assert_eq!(sum(&s), (2, 12));
+        let (session_id, project, side): (String, String, i64) = s
+            .conn
+            .query_row(
+                "SELECT session, project, SUM(side) FROM events WHERE agent='kimi'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (session_id.as_str(), project.as_str(), side),
+            ("session_a", "/p/tienda", 1)
+        );
+    }
+
+    #[test]
     fn missing_sources_are_fine() {
         let dir = tempfile::tempdir().unwrap();
         let src = Sources {
             claude: dir.path().join("x"),
             codex: dir.path().join("y"),
             opencode: dir.path().join("z"),
+            kimi: dir.path().join("w"),
         };
         assert!(
             !index_all(

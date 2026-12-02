@@ -3,6 +3,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod kimi;
 pub mod opencode;
 pub mod store;
 pub mod text;
@@ -235,7 +236,7 @@ fn respond(
         query: query.clone(),
         items,
         total: all.len(),
-        kinds: [AgentKind::Claude, AgentKind::Codex, AgentKind::OpenCode]
+        kinds: AgentKind::ALL
             .into_iter()
             .filter(|k| all.iter().any(|i| i.kind == *k))
             .collect(),
@@ -339,6 +340,7 @@ pub fn resume_command(kind: AgentKind, id: &str, fork: bool) -> Option<String> {
         AgentKind::Claude => format!("claude --resume {id}"),
         AgentKind::Codex => format!("codex resume {id}"),
         AgentKind::OpenCode => format!("opencode --session {id}"),
+        AgentKind::Kimi => format!("kimi --session {id}"),
         _ => return None,
     })
 }
@@ -356,6 +358,21 @@ pub fn delete_index(db: &Path) {
 enum Source {
     Claude,
     Codex,
+    Kimi,
+}
+
+/// Clave de la sesión que se deduce de la ruta del archivo, sin leerlo.
+fn key_from_path(source: Source, path: &Path) -> Option<String> {
+    match source {
+        Source::Claude => claude::session_id(path).map(|id| format!("claude:{id}")),
+        Source::Kimi => kimi_id(path).map(|id| format!("kimi:{id}")),
+        Source::Codex => None,
+    }
+}
+
+fn kimi_id(wire: &Path) -> Option<String> {
+    let dir = crate::usage::kimi::session_dir(wire)?;
+    Some(dir.file_name()?.to_str()?.to_string())
 }
 
 pub fn index_all(store: &mut Store, sources: &Sources, progress: impl Fn(f32)) -> Result<bool> {
@@ -364,12 +381,22 @@ pub fn index_all(store: &mut Store, sources: &Sources, progress: impl Fn(f32)) -
     for (root, source) in [
         (&sources.claude, Source::Claude),
         (&sources.codex, Source::Codex),
+        (&sources.kimi, Source::Kimi),
     ] {
         for entry in WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
             let path = entry.path();
-            if path.extension().is_none_or(|e| e != "jsonl")
-                || (source == Source::Claude && claude::session_id(path).is_none())
-            {
+            // De Kimi solo el registro del agente principal: los subagentes no
+            // son sesiones que se puedan reanudar.
+            let wanted = match source {
+                Source::Claude => claude::session_id(path).is_some(),
+                Source::Kimi => {
+                    entry.file_name() == "wire.jsonl"
+                        && crate::usage::kimi::is_main(path)
+                        && kimi_id(path).is_some()
+                }
+                Source::Codex => true,
+            };
+            if path.extension().is_none_or(|e| e != "jsonl") || !wanted {
                 continue;
             }
             // Del archivo y no de la carpeta: en Windows la entrada de la carpeta
@@ -421,15 +448,19 @@ fn forget_missing(
     let mut changed = false;
     for path in store.known_files()? {
         let p = Path::new(&path);
-        let root = [&sources.claude, &sources.codex]
-            .into_iter()
-            .find(|r| p.starts_with(r));
-        let gone = !seen.contains(&path) && root.is_some_and(|r| r.is_dir()) && !p.exists();
+        let root = [
+            (&sources.claude, Source::Claude),
+            (&sources.codex, Source::Codex),
+            (&sources.kimi, Source::Kimi),
+        ]
+        .into_iter()
+        .find(|(r, _)| p.starts_with(r));
+        let gone = !seen.contains(&path) && root.is_some_and(|(r, _)| r.is_dir()) && !p.exists();
         if !gone {
             continue;
         }
-        if let Some(id) = claude::session_id(p).filter(|_| p.starts_with(&sources.claude)) {
-            store.delete(&format!("claude:{id}"))?;
+        if let Some(key) = root.and_then(|(_, source)| key_from_path(source, p)) {
+            store.delete(&key)?;
         } else if let Some(key) = store.meta(&format!("file:{path}")) {
             store.delete(&key)?;
         }
@@ -465,8 +496,8 @@ fn index_file(store: &Store, path: &str, source: Source, size: u64, mtime_ns: i6
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let known_key = match source {
-            Source::Claude => claude::session_id(p).map(|id| format!("claude:{id}")),
             Source::Codex => store.meta(&format!("file:{path}")),
+            _ => key_from_path(source, p),
         };
         // Reescrito desde cero: se vuelve a leer entero.
         if size < state.offset {
@@ -488,6 +519,11 @@ fn index_file(store: &Store, path: &str, source: Source, size: u64, mtime_ns: i6
                     agent: "codex".into(),
                     ..Default::default()
                 },
+                Source::Kimi => Session {
+                    agent: "kimi".into(),
+                    id: kimi_id(p).unwrap_or_default(),
+                    ..Default::default()
+                },
             });
 
         let mut file = File::open(path)?;
@@ -507,7 +543,11 @@ fn index_file(store: &Store, path: &str, source: Source, size: u64, mtime_ns: i6
             messages.extend(match source {
                 Source::Claude => claude::apply(&mut session, &line, &folder),
                 Source::Codex => codex::apply(&mut session, &line),
+                Source::Kimi => kimi::apply(&mut session, &line),
             });
+        }
+        if source == Source::Kimi {
+            kimi::read_state(&mut session, p);
         }
         state.size = size;
         state.mtime_ns = mtime_ns;
@@ -569,6 +609,7 @@ mod tests {
             claude: dir.path().join("claude"),
             codex: dir.path().join("codex"),
             opencode: dir.path().join("none.db"),
+            kimi: dir.path().join("kimi"),
         };
         std::fs::create_dir_all(sources.claude.join("-p-tienda")).unwrap();
         std::fs::create_dir_all(&sources.codex).unwrap();
@@ -706,6 +747,49 @@ mod tests {
         assert!(s.session("codex:cx1").is_none());
     }
 
+    #[test]
+    fn kimi_sessions_are_followed_and_forgotten() {
+        let (_d, src, mut s) = setup();
+        let session = src.kimi.join("wd_tienda_1/session_a");
+        let line = |kind: &str, text: &str, time: i64| {
+            format!(
+                r#"{{"type":"turn.prompt","agentId":"{kind}","input":[{{"type":"text","text":"{text}"}}],"origin":{{"kind":"user"}},"time":{time}}}"#
+            ) + "\n"
+        };
+        for agent in ["main", "agent-1"] {
+            std::fs::create_dir_all(session.join("agents").join(agent)).unwrap();
+        }
+        let main = session.join("agents/main/wire.jsonl");
+        std::fs::write(&main, line("main", "arregla el pago", 1000)).unwrap();
+        std::fs::write(
+            session.join("agents/agent-1/wire.jsonl"),
+            line("agent-1", "tarea del subagente", 1001),
+        )
+        .unwrap();
+        std::fs::write(
+            session.join("state.json"),
+            r#"{"cwd":"/p/tienda","title":"Pago roto","isCustomTitle":false}"#,
+        )
+        .unwrap();
+        index(&mut s, &src);
+        assert_eq!(labels(&s, &text("")), vec!["Pago roto"]);
+        assert!(labels(&s, &text("subagente")).is_empty());
+        let mut f = File::options().append(true).open(&main).unwrap();
+        f.write_all(line("main", "y el envío", 2000).as_bytes())
+            .unwrap();
+        index(&mut s, &src);
+        let one = s.session("kimi:session_a").unwrap();
+        assert_eq!((one.prompts, one.cwd.to_str()), (2, Some("/p/tienda")));
+        let by_agent = Query {
+            agent: Some(AgentKind::Kimi),
+            ..Default::default()
+        };
+        assert_eq!(labels(&s, &by_agent), vec!["Pago roto"]);
+        std::fs::remove_dir_all(&session).unwrap();
+        index(&mut s, &src);
+        assert!(s.session("kimi:session_a").is_none());
+    }
+
     fn next_results(rx: &async_channel::Receiver<Update>) -> Vec<String> {
         loop {
             match rx.recv_blocking().unwrap() {
@@ -831,6 +915,10 @@ mod tests {
             c(AgentKind::OpenCode, "ses_1").unwrap(),
             "opencode --session ses_1"
         );
+        assert_eq!(
+            c(AgentKind::Kimi, "session_6e94c5ad-af32").unwrap(),
+            "kimi --session session_6e94c5ad-af32"
+        );
         assert!(
             resume_command(AgentKind::Claude, A, true)
                 .unwrap()
@@ -869,7 +957,12 @@ mod tests {
             t.elapsed()
         );
         let all = catalog(&store, &crate::config::data_dir().join("usage.db")).unwrap();
-        for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::OpenCode] {
+        for kind in [
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::OpenCode,
+            AgentKind::Kimi,
+        ] {
             let of: Vec<&Item> = all.iter().filter(|i| i.kind == kind).collect();
             println!(
                 "{:<12} {:>4} sesiones · {:>4} con título · {:>4} con carpeta existente · {:>4} con consumo",

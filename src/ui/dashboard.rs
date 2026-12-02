@@ -105,16 +105,23 @@ pub enum DashboardEvent {
 pub struct Dashboard {
     usage: Entity<UsageModel>,
     metric: Metric,
+    /// Agentes instalados: tienen su filtro aunque aún no haya datos.
+    installed: Vec<AgentKind>,
 }
 
 impl EventEmitter<DashboardEvent> for Dashboard {}
 
 impl Dashboard {
-    pub fn new(usage: Entity<UsageModel>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        usage: Entity<UsageModel>,
+        installed: Vec<AgentKind>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&usage, |_, _, cx| cx.notify()).detach();
         Self {
             usage,
             metric: Metric::Cost,
+            installed,
         }
     }
 
@@ -194,8 +201,13 @@ impl Dashboard {
         let theme = cx.theme().clone();
         let filter = self.usage.read(cx).filter.clone();
         // Los chips no dependen del filtro activo: si no, al elegir uno
-        // desaparecerían los demás.
-        let mut ids: Vec<String> = ["claude", "codex", "opencode"].map(String::from).to_vec();
+        // desaparecerían los demás. Los menos comunes, solo si están instalados.
+        let main = [AgentKind::Claude, AgentKind::Codex, AgentKind::OpenCode];
+        let mut ids: Vec<String> = AgentKind::ALL
+            .into_iter()
+            .filter(|a| a.has_usage() && (main.contains(a) || self.installed.contains(a)))
+            .map(|a| a.id().to_string())
+            .collect();
         for s in &report.agents {
             if !ids.contains(&s.key) {
                 ids.push(s.key.clone());

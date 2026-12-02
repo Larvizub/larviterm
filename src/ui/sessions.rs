@@ -1012,8 +1012,8 @@ impl SessionsPanel {
         }
         if self.total == 0 {
             return Some(base().child(
-                "Aquí aparecerán tus sesiones de Claude Code, Codex y OpenCode, \
-                 para buscarlas y reanudarlas.",
+                "Aquí aparecerán tus sesiones de Claude Code, Codex, OpenCode \
+                 y Kimi Code, para buscarlas y reanudarlas.",
             ));
         }
         if !self.items.is_empty() {

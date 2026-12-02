@@ -8,6 +8,7 @@
 - Detección de agentes en Windows, también de los instalados con npm, y aviso en la barra de tareas cuando uno te necesita.
 - Las ayudas y la lista de atajos muestran las teclas de cada sistema.
 - Kimi Code se reconoce como agente: aparece en la barra lateral con su estado, como los demás.
+- Kimi Code también cuenta en las estadísticas (⌘U) —tokens, modelos, proyectos, herramientas y el consumo del panel donde corre— y sus sesiones salen en el historial (⇧⌘H) para buscarlas y reanudarlas con `kimi --session`. En Configuración → Agentes figura con «detección y consumo». Sus modelos no tienen precio conocido: se puede añadir en `config.toml`.
 
 ## 0.10.0
 

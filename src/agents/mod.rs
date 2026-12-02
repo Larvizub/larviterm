@@ -125,7 +125,7 @@ impl AgentKind {
     pub fn has_usage(self) -> bool {
         matches!(
             self,
-            AgentKind::Claude | AgentKind::Codex | AgentKind::OpenCode
+            AgentKind::Claude | AgentKind::Codex | AgentKind::OpenCode | AgentKind::Kimi
         )
     }
 

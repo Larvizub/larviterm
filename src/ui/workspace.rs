@@ -1985,7 +1985,8 @@ impl Root {
         }
         let usage = self.usage.clone();
         usage.read(cx).send(Request::Refresh);
-        let view = cx.new(|cx| Dashboard::new(usage, cx));
+        let installed = self.installed_agents.clone();
+        let view = cx.new(|cx| Dashboard::new(usage, installed, cx));
         let subscription = cx.subscribe_in(
             &view,
             window,
