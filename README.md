@@ -247,6 +247,7 @@ cargo test real_logs -- --ignored --nocapture       # contra tus registros reale
 cargo test real_sessions -- --ignored --nocapture   # ídem, historial (solo recuentos)
 cargo run                                           # en modo desarrollo
 LARVITERM_SCRIPT=guion.txt cargo run --features automation   # guiones y capturas
+./scripts/check-windows.sh --tests                  # ¿compila para Windows? (desde macOS)
 ```
 
 ```
