@@ -49,6 +49,8 @@ icons! {
     Rerun = "rerun" => r#"<path d="M13 8a5 5 0 1 1-1.600-3.700M13 2.500v3h-3"/>"#;
     ChevronDown = "chevron-down" => r#"<path d="M4 6.500L8 10.500l4-4"/>"#;
     ChevronUp = "chevron-up" => r#"<path d="M4 9.500L8 5.500l4 4"/>"#;
+    ChevronLeft = "chevron-left" => r#"<path d="M9.500 4L5.500 8l4 4"/>"#;
+    Review = "review" => r#"<rect x="3" y="2.500" width="10" height="11.500" rx="1.500"/><path d="M6 2.500h4v2H6zM5.800 9.200l1.600 1.600 3-3.300"/>"#;
     Agent = "agent" => r#"<path d="M8 2v3M8 11v3M2 8h3M11 8h3M4 4l1.800 1.800M10.200 10.200L12 12M12 4l-1.800 1.800M5.800 10.200L4 12"/>"#;
     Bell = "bell" => r#"<path d="M4 11V7a4 4 0 0 1 8 0v4l1 1.200H3zM6.800 14h2.400"/>"#;
     Clock = "clock" => r#"<circle cx="8" cy="8" r="5.500"/><path d="M8 5v3.200l2 1.300"/>"#;

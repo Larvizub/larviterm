@@ -45,6 +45,8 @@ pub struct TextArea {
     max_height: f32,
     selecting: bool,
     blink: Blink,
+    /// ↩ envía y ⇧↩ salta de línea, como en un chat.
+    enter_submits: bool,
 }
 
 impl EventEmitter<AreaEvent> for TextArea {}
@@ -75,7 +77,14 @@ impl TextArea {
             max_height,
             selecting: false,
             blink: Blink::default(),
+            enter_submits: false,
         }
+    }
+
+    /// ↩ envía (⇧↩ salta de línea) en lugar de necesitar ⌘↩.
+    pub fn submit_on_enter(mut self) -> Self {
+        self.enter_submits = true;
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -156,7 +165,9 @@ impl TextArea {
         let mut changed = false;
         let b = &mut self.buffer;
         match key {
-            "enter" if text::command(&m) => cx.emit(AreaEvent::Submit),
+            "enter" if text::command(&m) || (self.enter_submits && !m.shift) => {
+                cx.emit(AreaEvent::Submit)
+            }
             "enter" => {
                 b.insert("\n");
                 changed = true;

@@ -9,6 +9,7 @@ use super::components::{
     Ellipsis, agent_badge, dot, format_bytes, format_span, format_tokens, icon, icon_button,
     short_path, state_color, state_label, tip,
 };
+use super::controls::{menu_panel, menu_row, menu_separator};
 use super::dashboard::sparkline;
 use super::editor::EditorView;
 use super::label::label;
@@ -205,6 +206,7 @@ impl Root {
         let mut kinds = Vec::new();
         let mut attention = false;
         for id in ws.map(|w| w.panes()).unwrap_or_default() {
+            attention |= self.manual_waits(id, cx);
             let Some(view) = self.pane(id).map(|v| v.read(cx)) else {
                 continue;
             };
@@ -415,6 +417,13 @@ impl Root {
     fn label_of(&self, id: PaneId, cx: &gpui::App) -> Option<PaneLabel> {
         if let Some(v) = self.pane(id) {
             return Some(pane_label(v.read(cx)));
+        }
+        if let Some(m) = self.manual(id) {
+            let m = m.read(cx);
+            return Some(PaneLabel {
+                title: "Modo Manual".into(),
+                detail: short_path(&m.cwd().to_string_lossy()),
+            });
         }
         let e = self.editor(id)?.read(cx);
         let folder = e.path().parent().unwrap_or(e.path());
@@ -655,21 +664,30 @@ impl Root {
                     .panes()
                     .into_iter()
                     .any(|p| self.editor(p).is_some_and(|e| e.read(cx).is_dirty()));
+                let rank = |s: AgentState| match s {
+                    AgentState::NeedsInput => 2,
+                    AgentState::Working => 1,
+                    AgentState::Idle => 0,
+                };
                 let agent = tab
                     .root
                     .panes()
                     .into_iter()
                     .filter_map(|p| self.pane(p)?.read(cx).process.agent.clone())
-                    .max_by_key(|a| match a.state {
-                        AgentState::NeedsInput => 2,
-                        AgentState::Working => 1,
-                        AgentState::Idle => 0,
-                    });
+                    .max_by_key(|a| rank(a.state));
+                let manual = tab
+                    .root
+                    .panes()
+                    .into_iter()
+                    .filter_map(|p| self.manual(p)?.read(cx).state())
+                    .max_by_key(|s| rank(*s));
+                let is_manual = self.manual(tab.active).is_some();
                 let attention = tab
                     .root
                     .panes()
                     .iter()
-                    .any(|p| self.pane(*p).is_some_and(|v| v.read(cx).attention));
+                    .any(|p| self.pane(*p).is_some_and(|v| v.read(cx).attention))
+                    || (!selected && manual == Some(AgentState::NeedsInput));
                 let id = tab.id;
                 let group = format!("tab-{id}");
                 div()
@@ -689,22 +707,27 @@ impl Root {
                     .text_color(hex(if selected { theme.text } else { theme.muted }))
                     .when(selected, |d| d.bg(theme.wash(0.14)))
                     .hover(|s| s.bg(theme.wash(0.1)))
-                    .child(match &agent {
-                        Some(a) => dot(
-                            if attention {
-                                hex(theme.warning)
-                            } else {
-                                state_color(a.state, &theme)
-                            },
-                            7.,
-                        )
-                        .into_any_element(),
-                        None => match file {
-                            Some((image, tint)) => icon(image, 14., tint.color(&theme)),
-                            None => icon(Icon::Terminal, 13., hex(theme.faint)),
-                        }
-                        .into_any_element(),
-                    })
+                    .child(
+                        match (agent.as_ref().map(|a| a.state).or(manual), is_manual) {
+                            (Some(state), _) => dot(
+                                if attention {
+                                    hex(theme.warning)
+                                } else {
+                                    state_color(state, &theme)
+                                },
+                                7.,
+                            )
+                            .into_any_element(),
+                            (None, true) => {
+                                icon(Icon::Review, 13., hex(theme.faint)).into_any_element()
+                            }
+                            (None, false) => match file {
+                                Some((image, tint)) => icon(image, 14., tint.color(&theme)),
+                                None => icon(Icon::Terminal, 13., hex(theme.faint)),
+                            }
+                            .into_any_element(),
+                        },
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -769,13 +792,14 @@ impl Root {
                     .children(tabs),
             )
             .child(
-                icon_button(
-                    "new-tab",
-                    Icon::Plus,
-                    crate::actions::with_key("Nueva pestaña", "cmd-t"),
-                    &theme,
-                )
-                .on_click(cx.listener(|r, _, w, cx| r.new_tab(w, cx))),
+                icon_button("new-tab", Icon::Plus, "Nueva pestaña…", &theme)
+                    .when(self.new_tab_menu.is_some(), |d| d.bg(theme.wash(0.12)))
+                    .on_click(cx.listener(|r, e: &gpui::ClickEvent, _, cx| {
+                        // Justo debajo de la barra, alineado con el botón.
+                        let at = e.position();
+                        r.new_tab_menu = Some(gpui::point(at.x - px(14.), px(TOPBAR_HEIGHT - 4.)));
+                        cx.notify();
+                    })),
             )
             .child(div().flex_1().h_full().titlebar_area())
             .child(
@@ -1027,10 +1051,14 @@ impl Root {
     ) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         let active = id == self.active_pane();
-        let (content, attention) = match (self.pane(id), self.editor(id)) {
-            (Some(v), _) => (v.clone().into_any_element(), v.read(cx).attention),
-            (None, Some(e)) => (e.clone().into_any_element(), false),
-            (None, None) => return None,
+        let (content, attention) = match (self.pane(id), self.editor(id), self.manual(id)) {
+            (Some(v), _, _) => (v.clone().into_any_element(), v.read(cx).attention),
+            (None, Some(e), _) => (e.clone().into_any_element(), false),
+            (None, None, Some(m)) => (
+                m.clone().into_any_element(),
+                m.read(cx).state() == Some(AgentState::NeedsInput),
+            ),
+            (None, None, None) => return None,
         };
         let border = if attention && !active {
             alpha(theme.warning, 0.8)
@@ -1085,8 +1113,16 @@ impl Root {
             None => (None, None),
         };
         let file = self.editor(id).map(|e| file_glyph(e.read(cx)));
+        let manual = self.manual(id).map(|m| m.read(cx).state());
         let group = format!("pane-{id}");
         let roomy = width > 420.0;
+        let manual_status = manual.flatten().map(|state| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .child(state_label(state, self.tick, &theme))
+        });
 
         let status = agent.as_ref().map(|a| {
             let detail = self.agent_tooltip(a, usage.as_ref());
@@ -1162,12 +1198,17 @@ impl Root {
                 .border_color(hex(theme.border))
                 .text_size(px(12.))
                 .text_color(hex(if active { theme.text } else { theme.muted }))
-                .child(match (&agent, file) {
-                    (Some(a), _) => agent_badge(a.kind, px(18.), &theme).into_any_element(),
-                    (None, Some((image, tint))) => {
+                .child(match (&agent, file, manual) {
+                    (Some(a), _, _) => agent_badge(a.kind, px(18.), &theme).into_any_element(),
+                    (None, Some((image, tint)), _) => {
                         icon(image, 15., tint.color(&theme)).into_any_element()
                     }
-                    (None, None) => icon(Icon::Terminal, 13., hex(theme.faint)).into_any_element(),
+                    (None, None, Some(_)) => {
+                        icon(Icon::Review, 14., hex(theme.accent)).into_any_element()
+                    }
+                    (None, None, None) => {
+                        icon(Icon::Terminal, 13., hex(theme.faint)).into_any_element()
+                    }
                 })
                 .child(
                     div()
@@ -1190,6 +1231,7 @@ impl Root {
                         }),
                 )
                 .children(status.map(|s| s.pr(px(8.))))
+                .children(manual_status.map(|s| s.pr(px(8.))))
                 .child(
                     // Los botones aparecen encima del estado al pasar el ratón.
                     div()
@@ -1276,6 +1318,77 @@ impl Root {
     }
 }
 
+impl Root {
+    /// Menú del botón +: una terminal, una con un agente o el Modo Manual.
+    fn render_new_tab_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let position = self.new_tab_menu?;
+        let theme = cx.theme().clone();
+        let row = |id: gpui::ElementId, theme: &Theme| menu_row(id, true, theme).gap(px(9.));
+        let mut panel = menu_panel(&theme).min_w(px(250.)).child(
+            row("new-terminal".into(), &theme)
+                .child(div().w(px(18.)).flex().justify_center().child(icon(
+                    Icon::Terminal,
+                    13.,
+                    hex(theme.muted),
+                )))
+                .child(div().flex_1().child("Terminal"))
+                .child(
+                    div()
+                        .text_color(hex(theme.faint))
+                        .child(crate::actions::label("cmd-t")),
+                )
+                .on_click(cx.listener(|r, _, w, cx| r.new_tab(w, cx))),
+        );
+        let agents = self.installed_agents().to_vec();
+        if !agents.is_empty() {
+            panel = panel.child(menu_separator(&theme)).child(
+                div()
+                    .px(px(14.))
+                    .pb(px(3.))
+                    .text_size(px(11.))
+                    .text_color(hex(theme.faint))
+                    .child("Con un agente"),
+            );
+            for kind in agents {
+                panel = panel.child(
+                    row(("new-agent", kind as usize).into(), &theme)
+                        .child(agent_badge(kind, px(18.), &theme))
+                        .child(div().flex_1().child(kind.label()))
+                        .on_click(cx.listener(move |r, _, w, cx| r.new_agent_tab(kind, w, cx))),
+                );
+            }
+        }
+        panel = panel.child(menu_separator(&theme)).child(
+            row("new-manual".into(), &theme)
+                .h(px(44.))
+                .child(div().w(px(18.)).flex().justify_center().child(icon(
+                    Icon::Review,
+                    14.,
+                    hex(theme.accent),
+                )))
+                .child(
+                    div().flex_1().flex().flex_col().child("Modo Manual").child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(hex(theme.faint))
+                            .child("Apruebas cada cambio antes de que se escriba"),
+                    ),
+                )
+                .on_click(cx.listener(|r, _, w, cx| r.new_manual_tab(w, cx))),
+        );
+        let panel = panel.on_mouse_down_out(cx.listener(|r, _, w, cx| {
+            r.new_tab_menu = None;
+            r.focus_active(w, cx);
+        }));
+        Some(gpui::deferred(
+            gpui::anchored()
+                .position(position)
+                .snap_to_window_with_margin(px(8.))
+                .child(panel),
+        ))
+    }
+}
+
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // El último panel se cerró y la app está saliendo.
@@ -1306,6 +1419,11 @@ impl Render for Root {
             .on_mouse_move(cx.listener(|r, e: &MouseMoveEvent, w, cx| r.on_drag(e, w, cx)))
             // Con el menú abierto, cualquier tecla lo cierra.
             .capture_key_down(cx.listener(|r, e: &gpui::KeyDownEvent, w, cx| {
+                if r.new_tab_menu.is_some() && e.keystroke.key == "escape" {
+                    r.new_tab_menu = None;
+                    cx.stop_propagation();
+                    r.focus_active(w, cx);
+                }
                 if r.terminal_menu.is_some() {
                     r.close_terminal_menu(w, cx);
                     if e.keystroke.key == "escape" {
@@ -1367,6 +1485,7 @@ impl Render for Root {
                     ),
             )
             .children(self.render_project_menu(cx))
+            .children(self.render_new_tab_menu(cx))
             .children(self.render_terminal_menu(window, cx))
             .children(self.render_dialog(cx))
             .children(self.palette.as_ref().map(|(p, _)| {

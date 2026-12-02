@@ -13,6 +13,7 @@ pub mod github_model;
 pub mod input;
 pub mod label;
 pub mod limits;
+pub mod manual;
 pub mod palette;
 pub mod projects;
 pub mod repo_model;

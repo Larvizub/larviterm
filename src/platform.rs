@@ -62,6 +62,36 @@ fn strip_verbatim(path: std::path::PathBuf) -> std::path::PathBuf {
     plain.map_or(path, Into::into)
 }
 
+/// Termina un programa auxiliar y lo que haya lanzado.
+#[cfg(windows)]
+pub fn terminate(child: &mut std::process::Child) {
+    use std::process::Stdio;
+    // `/T` alcanza también a los procesos que haya lanzado.
+    let _ = command("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Termina un programa auxiliar lanzado en su propio grupo de procesos, y lo
+/// que haya lanzado; si no obedece, a la fuerza.
+#[cfg(unix)]
+pub fn terminate(child: &mut std::process::Child) {
+    let group = -(child.id() as i32);
+    unsafe { libc::kill(group, libc::SIGTERM) };
+    for _ in 0..20 {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    unsafe { libc::kill(group, libc::SIGKILL) };
+    let _ = child.wait();
+}
+
 /// Nombre del gestor de archivos del sistema, para los menús.
 pub const FILE_MANAGER: &str = if cfg!(windows) {
     "el Explorador"

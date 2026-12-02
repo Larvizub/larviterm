@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -400,7 +400,7 @@ fn run(
         }
         let cancelled = cancel.load(Ordering::Relaxed);
         if cancelled || started.elapsed() > timeout {
-            stop(&mut child);
+            crate::platform::terminate(&mut child);
             return Err(std::io::Error::other(if cancelled {
                 "cancelado."
             } else {
@@ -416,34 +416,6 @@ fn run(
         stdout: stdout.recv_timeout(rest).unwrap_or_default(),
         stderr: stderr.recv_timeout(rest).unwrap_or_default(),
     })
-}
-
-/// Termina el agente y lo que haya lanzado.
-#[cfg(windows)]
-fn stop(child: &mut Child) {
-    // `/T` alcanza también a los procesos que haya lanzado.
-    let _ = crate::platform::command("taskkill")
-        .args(["/T", "/F", "/PID", &child.id().to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Termina el agente y lo que haya lanzado; si no obedece, a la fuerza.
-#[cfg(unix)]
-fn stop(child: &mut Child) {
-    let group = -(child.id() as i32);
-    unsafe { libc::kill(group, libc::SIGTERM) };
-    for _ in 0..20 {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    unsafe { libc::kill(group, libc::SIGKILL) };
-    let _ = child.wait();
 }
 
 fn drain(mut from: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {

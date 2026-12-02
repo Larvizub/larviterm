@@ -397,6 +397,7 @@ impl Root {
         let mut kinds: Vec<AgentKind> = Vec::new();
         let mut attention = false;
         for id in &panes {
+            attention |= self.manual_waits(*id, cx);
             let Some(view) = self.pane(*id).map(|v| v.read(cx)) else {
                 continue;
             };

@@ -44,6 +44,17 @@ pub struct TabState {
     /// Paneles que son editores, con su archivo.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub files: HashMap<PaneId, PathBuf>,
+    /// Paneles en Modo Manual. Se reabren en su carpeta, con su modelo, pero sin
+    /// la conversación.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub manual: HashMap<PaneId, ManualState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ManualState {
+    pub cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 impl Session {
@@ -130,6 +141,13 @@ mod tests {
                     active: 3,
                     cwds: HashMap::from([(1, PathBuf::from("/tmp"))]),
                     files: HashMap::from([(2, PathBuf::from("/tmp/a.rs"))]),
+                    manual: HashMap::from([(
+                        4,
+                        ManualState {
+                            cwd: PathBuf::from("/p"),
+                            model: Some("sonnet".into()),
+                        },
+                    )]),
                 }],
                 active: 0,
             }],
@@ -154,6 +172,7 @@ mod tests {
             active: n,
             cwds: HashMap::new(),
             files: HashMap::new(),
+            manual: HashMap::new(),
         };
         let space = |project: Option<&str>, tabs: &[PaneId], active| WorkspaceState {
             name: "x".into(),
@@ -215,6 +234,7 @@ mod tests {
                         active: 1,
                         cwds: HashMap::new(),
                         files: HashMap::new(),
+                        manual: HashMap::new(),
                     }],
                     active: 9,
                 },
@@ -226,6 +246,7 @@ mod tests {
                         active: 77,
                         cwds: HashMap::new(),
                         files: HashMap::new(),
+                        manual: HashMap::new(),
                     }],
                     active: 9,
                 },

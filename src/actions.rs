@@ -34,6 +34,7 @@ actions!(
         SavedCommands,
         GroupTabs,
         NewTab,
+        NewManualTab,
         CloseTab,
         NextTab,
         PreviousTab,

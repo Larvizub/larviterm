@@ -16,6 +16,7 @@ mod files;
 mod git;
 mod layout;
 mod limits;
+mod manual;
 mod platform;
 mod projects;
 mod session;
@@ -196,6 +197,7 @@ fn set_menus(cx: &mut App) {
             items: vec![
                 MenuItem::action("Nueva terminal en Raíz", NewRootTab),
                 MenuItem::action("Nueva pestaña", NewTab),
+                MenuItem::action("Nueva pestaña en Modo Manual", NewManualTab),
                 MenuItem::separator(),
                 MenuItem::action("Guardar archivo", SaveFile),
                 MenuItem::separator(),

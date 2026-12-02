@@ -9,8 +9,8 @@ De los agentes se guardan metadatos (tokens, modelo, proyecto, hora) y, si usas 
 historial de sesiones, un índice privado con el texto de tus conversaciones para
 poder buscarlas; se puede desactivar. Nada de eso sale de tu equipo. La app solo usa la
 red a través de `git` y `gh` (al subir, traer o consultar GitHub), de tu agente si
-pulsas «Redactar» y para buscar actualizaciones en GitHub, sin enviar nada tuyo (se
-desactiva en Configuración → Acerca de).
+pulsas «Redactar» o usas el Modo Manual y para buscar actualizaciones en GitHub, sin
+enviar nada tuyo (se desactiva en Configuración → Acerca de).
 
 ## Instalar
 
@@ -100,6 +100,27 @@ run = true                                        # se ejecuta al elegirlo
 
 Las categorías de programas que no tienes instalados no salen en el menú. Si un
 programa captura el ratón, ⇧ clic derecho abre el menú.
+
+**Pestañas nuevas (+).** El + de las pestañas abre un menú: una terminal (⌘T),
+una que arranca con cualquiera de tus agentes instalados o el Modo Manual.
+
+**Modo Manual.** Una pestaña para pedirle algo a Claude Code sin que escriba nada por
+su cuenta. Eliges el modelo arriba (los que ofrece tu cuenta) y escribes lo que
+necesitas (↩ envía, ⇧↩ salta de línea). El modelo no responde con explicaciones,
+planes ni resúmenes, que gastarían tokens: solo propone los cambios, y su porqué se ve
+en el código. Los archivos que quiere crear o modificar quedan arriba, «por revisar».
+Entras en cada uno, ves el diff y lo apruebas o lo rechazas con un motivo opcional, que
+le llega al modelo; solo entonces se escribe. Si le falta algo para hacer los cambios,
+la pregunta aparece con sus opciones (o «Otra respuesta») y se contesta ahí mismo. Su
+texto solo se muestra si un turno acaba sin cambios ni preguntas, para saber por qué.
+La pestaña se marca en ámbar mientras espera, también en la barra lateral y el Dock.
+
+Solo puede leer, buscar y proponer cambios en la carpeta de la pestaña: no tiene
+terminal ni red. Corre como `claude --restricted`, así que tu configuración (modo de
+permisos, reglas, hooks) no puede aprobar nada por ti; si algo se escribiera sin pasar
+por la app, lo avisa. «Detener» corta el turno y «Reanudar» sigue la conversación si
+Claude Code se cerró. Al reabrir la app, la pestaña vuelve con su carpeta y su modelo,
+sin la conversación (que sigue en el historial de sesiones de Claude Code).
 
 **Agentes de IA.** Reconoce por su proceso Claude Code, Codex, OpenCode, Gemini
 CLI, Cursor Agent, Copilot CLI, Aider, Amp, Crush, Droid, Qwen Code, Kiro y Kimi
@@ -305,6 +326,7 @@ src/agents/        detección por proceso (libproc y sysctl; en Windows, sysinfo
 src/usage/         índice SQLite, lectores, precios e informes
 src/sessions/      índice del historial (FTS5) y lectores por agente
 src/git/           estado, diff, historial, operaciones y GitHub
+src/manual/        Modo Manual: protocolo de Claude Code, vista previa y diff
 src/update/        actualizaciones: buscar, descargar, comprobar la firma, instalar
 src/ui/            ventana, paleta, estadísticas, cambios, sesiones y configuración
 src/platform.rs    lo que depende del sistema (ventana, papelera, programas)
@@ -324,5 +346,7 @@ shell/pwsh/        lo mismo para PowerShell (Windows)
 - Crear pull requests y publicar repositorios usa `gh`; no se ha probado contra un
   repositorio real para no crear nada en tu cuenta.
 - El diff no resalta la sintaxis y los conflictos se resuelven en tu editor.
+- El Modo Manual funciona con Claude Code 2.1 o posterior (usa `--restricted`); los
+  demás agentes no permiten que otro programa apruebe cada cambio.
 - bash funciona como terminal normal, sin bloques.
 - Sin imágenes en línea (sixel, kitty graphics) ni ligaduras por defecto.

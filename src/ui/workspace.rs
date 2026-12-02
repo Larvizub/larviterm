@@ -18,6 +18,7 @@ use super::editor::{EditorEvent, EditorView};
 use super::files::{FilesEvent, FilesPanel, OpenHow};
 use super::github_model::{GithubEvent, GithubModel};
 use super::input::{InputEvent, TextInput};
+use super::manual::{ManualEvent, ManualView};
 use super::palette::{Command, Entry, Palette, PaletteEvent};
 use super::projects::{OpenIn, ProjectMenu};
 use super::repo_model::{RepoEvent, RepoModel};
@@ -33,7 +34,7 @@ use crate::layout::{Axis, Direction, Divider, Node, PaneId, Preset, Rect};
 use crate::limits::{self, Snapshot};
 use crate::platform;
 use crate::projects::{self, Projects};
-use crate::session::{Session, TabState, WorkspaceState};
+use crate::session::{ManualState, Session, TabState, WorkspaceState};
 use crate::sessions;
 use crate::terminal::view::{PaneEvent, TerminalView};
 use crate::theme::{ActiveTheme, THEMES, Theme};
@@ -91,6 +92,11 @@ struct EditorEntry {
     _subscription: Subscription,
 }
 
+struct ManualEntry {
+    view: Entity<ManualView>,
+    _subscription: Subscription,
+}
+
 pub struct Drag {
     pub divider: Divider,
     last: f32,
@@ -126,6 +132,8 @@ pub struct Root {
     panes: HashMap<PaneId, PaneEntry>,
     /// Paneles que editan un archivo en lugar de una terminal.
     editors: HashMap<PaneId, EditorEntry>,
+    /// Paneles en Modo Manual.
+    manuals: HashMap<PaneId, ManualEntry>,
     pub(super) files: Entity<FilesPanel>,
     next_id: u64,
     pub(super) sidebar: bool,
@@ -147,6 +155,8 @@ pub struct Root {
     /// Rama y existencia de cada proyecto, según el último vistazo al disco.
     pub(super) project_info: HashMap<PathBuf, projects::Info>,
     pub(super) project_menu: Option<ProjectMenu>,
+    /// Menú del botón + de las pestañas: dónde se abrió.
+    pub(super) new_tab_menu: Option<gpui::Point<Pixels>>,
     /// Carpeta del panel activo y el repositorio que la contiene.
     repository: Option<(PathBuf, PathBuf)>,
     pub(super) usage: Entity<UsageModel>,
@@ -211,6 +221,7 @@ impl Root {
             projects,
             project_info: HashMap::new(),
             project_menu: None,
+            new_tab_menu: None,
             repository: None,
             github: github.clone(),
             repo: repo.clone(),
@@ -232,6 +243,7 @@ impl Root {
             visited: Vec::new(),
             panes: HashMap::new(),
             editors: HashMap::new(),
+            manuals: HashMap::new(),
             files: files.clone(),
             next_id: 0,
             sidebar: session.sidebar.unwrap_or(true),
@@ -324,6 +336,10 @@ impl Root {
             }));
         root._subscriptions.push(cx.on_app_quit(|root, cx| {
             root.save(cx);
+            // Sus procesos van en su propio grupo: no se irían con la app.
+            for m in root.manuals.values() {
+                m.view.update(cx, |v, _| v.shutdown());
+            }
             async {}
         }));
         root.remember_bounds(window);
@@ -434,9 +450,12 @@ impl Root {
                 for t in w.tabs {
                     let mut ids = HashMap::new();
                     let root = t.root.map_panes(&mut |old| {
-                        let new = match t.files.get(&old) {
-                            Some(file) => self.create_editor(file.clone(), false, window, cx),
-                            None => self.create_pane(t.cwds.get(&old).cloned(), window, cx),
+                        let new = match (t.files.get(&old), t.manual.get(&old)) {
+                            (Some(file), _) => self.create_editor(file.clone(), false, window, cx),
+                            (None, Some(m)) => {
+                                self.create_manual(m.cwd.clone(), m.model.clone(), window, cx)
+                            }
+                            (None, None) => self.create_pane(t.cwds.get(&old).cloned(), window, cx),
                         };
                         ids.insert(old, new);
                         new
@@ -497,6 +516,21 @@ impl Root {
                                 .into_iter()
                                 .filter_map(|p| {
                                     Some((p, self.editor(p)?.read(cx).path().to_path_buf()))
+                                })
+                                .collect(),
+                            manual: t
+                                .root
+                                .panes()
+                                .into_iter()
+                                .filter_map(|p| {
+                                    let m = self.manual(p)?.read(cx);
+                                    Some((
+                                        p,
+                                        ManualState {
+                                            cwd: m.cwd().to_path_buf(),
+                                            model: m.model().map(String::from),
+                                        },
+                                    ))
                                 })
                                 .collect(),
                         })
@@ -633,16 +667,62 @@ impl Root {
         );
     }
 
-    /// Suelta lo que haya en un panel: una terminal o un editor.
+    pub(super) fn manual(&self, id: PaneId) -> Option<&Entity<ManualView>> {
+        self.manuals.get(&id).map(|m| &m.view)
+    }
+
+    /// Un panel en Modo Manual espera que el usuario revise o conteste algo.
+    pub(super) fn manual_waits(&self, id: PaneId, cx: &App) -> bool {
+        self.manual(id)
+            .is_some_and(|m| m.read(cx).state() == Some(AgentState::NeedsInput))
+    }
+
+    fn create_manual(
+        &mut self,
+        cwd: PathBuf,
+        model: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
+        let id = self.id();
+        let view = cx.new(|cx| ManualView::new(cwd, model, window, cx));
+        let subscription =
+            cx.subscribe_in(
+                &view,
+                window,
+                move |root, _, event, window, cx| match event {
+                    ManualEvent::Focused => root.on_pane_focused(id, cx),
+                    ManualEvent::Changed => root.changed(cx),
+                    ManualEvent::OpenFile(path) => {
+                        root.reveal(id, window, cx);
+                        root.open_file(path, OpenHow::Right, window, cx);
+                    }
+                },
+            );
+        self.manuals.insert(
+            id,
+            ManualEntry {
+                view,
+                _subscription: subscription,
+            },
+        );
+        id
+    }
+
+    /// Suelta lo que haya en un panel: una terminal, un editor o el Modo Manual.
     fn drop_pane(&mut self, id: PaneId) {
         self.panes.remove(&id);
         self.editors.remove(&id);
+        self.manuals.remove(&id);
     }
 
     /// Carpeta de un panel: la de su shell o la del archivo que edita.
     pub(super) fn pane_folder(&self, id: PaneId, cx: &App) -> Option<PathBuf> {
         if let Some(v) = self.pane(id) {
             return v.read(cx).cwd();
+        }
+        if let Some(m) = self.manual(id) {
+            return Some(m.read(cx).cwd().to_path_buf());
         }
         let file = self.editor(id)?.read(cx).path().to_path_buf();
         // Una terminal junto a un archivo del proyecto empieza en el proyecto.
@@ -691,6 +771,8 @@ impl Root {
         if let Some(view) = self.active_view() {
             window.focus(&view.focus_handle(cx));
         } else if let Some(view) = self.editor(self.active_pane()) {
+            window.focus(&view.focus_handle(cx));
+        } else if let Some(view) = self.manual(self.active_pane()) {
             window.focus(&view.focus_handle(cx));
         }
         self.sync_files(cx);
@@ -765,18 +847,28 @@ impl Root {
         let agent = self
             .pane(id)
             .and_then(|v| v.read(cx).process.agent.as_ref().map(|a| a.kind));
-        self.confirm(
-            agent.map(|a| {
-                (
-                    format!("{} sigue abierto en este panel", a.label()),
-                    "Al cerrarlo se termina su proceso.".to_string(),
-                    "Cerrar panel",
-                )
-            }),
-            window,
-            cx,
-            move |root, window, cx| root.remove_pane(id, window, cx),
-        );
+        let manual = self.manual(id).map(|m| m.read(cx));
+        let question = match (agent, manual) {
+            (Some(a), _) => Some((
+                format!("{} sigue abierto en este panel", a.label()),
+                "Al cerrarlo se termina su proceso.".to_string(),
+                "Cerrar panel",
+            )),
+            (None, Some(m)) if m.waiting_for_you() > 0 => Some((
+                "El Modo Manual tiene cambios o preguntas sin responder".to_string(),
+                "Al cerrarlo se descartan y se termina la sesión.".to_string(),
+                "Cerrar panel",
+            )),
+            (None, Some(m)) if m.busy() => Some((
+                "El Modo Manual está trabajando".to_string(),
+                "Al cerrarlo se termina la sesión.".to_string(),
+                "Cerrar panel",
+            )),
+            _ => None,
+        };
+        self.confirm(question, window, cx, move |root, window, cx| {
+            root.remove_pane(id, window, cx)
+        });
     }
 
     fn confirm(
@@ -1063,6 +1155,7 @@ impl Root {
             .filter(|p| {
                 self.pane(**p)
                     .is_some_and(|v| v.read(cx).process.agent.is_some())
+                    || self.manual(**p).is_some_and(|m| m.read(cx).busy())
             })
             .count()
     }
@@ -1131,9 +1224,9 @@ impl Root {
     }
 
     pub(super) fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_tab_menu = None;
         // En el espacio de un proyecto, las pestañas empiezan en su carpeta.
-        let project = self.workspace().project.clone().filter(|p| p.is_dir());
-        let cwd = project.or_else(|| self.current_cwd(cx));
+        let cwd = self.new_tab_folder(cx);
         self.new_tab_in(cwd, window, cx);
     }
 
@@ -1144,6 +1237,34 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let pane = self.create_pane(cwd, window, cx);
+        self.insert_tab(pane, window, cx);
+    }
+
+    /// Carpeta de una pestaña nueva: la del proyecto o la del panel activo.
+    fn new_tab_folder(&self, cx: &App) -> Option<PathBuf> {
+        let project = self.workspace().project.clone().filter(|p| p.is_dir());
+        project.or_else(|| self.current_cwd(cx))
+    }
+
+    /// Pestaña nueva que arranca con un agente.
+    pub(super) fn new_agent_tab(
+        &mut self,
+        kind: AgentKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_tab_menu = None;
+        self.new_tab(window, cx);
+        self.run_in(self.active_pane(), kind.id_command().into(), cx);
+    }
+
+    /// Pestaña nueva en Modo Manual.
+    pub(super) fn new_manual_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_tab_menu = None;
+        let Some(cwd) = self.new_tab_folder(cx) else {
+            return;
+        };
+        let pane = self.create_manual(cwd, None, window, cx);
         self.insert_tab(pane, window, cx);
     }
 
@@ -1588,7 +1709,12 @@ impl Root {
             .panes
             .values()
             .filter(|p| p.view.read(cx).attention)
-            .count();
+            .count()
+            + self
+                .manuals
+                .keys()
+                .filter(|id| self.manual_waits(**id, cx))
+                .count();
         if count != self.badge {
             self.badge = count;
             platform::set_badge(count);
@@ -1616,7 +1742,10 @@ impl Root {
                 .agent
                 .as_ref()
                 .is_some_and(|a| a.state == AgentState::Working)
-        });
+        }) || self
+            .manuals
+            .values()
+            .any(|m| m.view.read(cx).state() == Some(AgentState::Working));
         if working {
             self.tick = self.tick.wrapping_add(1);
             cx.notify();
@@ -1772,6 +1901,11 @@ impl Root {
             ),
             action(Icon::SplitDown, "Dividir hacia abajo", Box::new(SplitDown)),
             action(Icon::Plus, "Nueva pestaña", Box::new(NewTab)),
+            action(
+                Icon::Review,
+                "Nueva pestaña en Modo Manual",
+                Box::new(NewManualTab),
+            ),
             action(
                 Icon::Terminal,
                 "Nueva terminal en Raíz",
@@ -2608,7 +2742,12 @@ impl Root {
                     .as_ref()
                     .is_some_and(|a| a.state != AgentState::Idle)
             })
-            .count();
+            .count()
+            + self
+                .manuals
+                .values()
+                .filter(|m| m.view.read(cx).busy())
+                .count();
         self.confirm(
             (working > 0).then(|| {
                 (
@@ -2675,6 +2814,7 @@ impl Root {
             OpenProject => |r, w, cx| r.pick_project(w, cx);
             SavedCommands => |r, w, cx| r.pick_command(w, cx);
             NewTab => |r, w, cx| r.new_tab(w, cx);
+            NewManualTab => |r, w, cx| r.new_manual_tab(w, cx);
             CloseTab => |r, w, cx| r.close_tab(r.workspace().tab().id, w, cx);
             NextTab => |r, w, cx| {
                 let ws = r.workspace();
