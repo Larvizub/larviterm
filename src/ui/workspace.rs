@@ -2814,9 +2814,17 @@ fn installed_agents() -> Vec<AgentKind> {
     // En Windows el PATH ya es el de la cuenta; los de npm son `.cmd`.
     #[cfg(windows)]
     {
+        let home = dirs::home_dir().unwrap_or_default();
         AgentKind::ALL
             .into_iter()
-            .filter(|k| crate::git::env::find(k.id_command()).is_some())
+            .filter(|k| {
+                crate::git::env::find(k.id_command()).is_some()
+                    || [".local/bin", ".kimi-code/bin"].iter().any(|d| {
+                        home.join(d)
+                            .join(format!("{}.exe", k.id_command()))
+                            .is_file()
+                    })
+            })
             .collect()
     }
     #[cfg(not(windows))]
@@ -2833,6 +2841,7 @@ fn installed_agents() -> Vec<AgentKind> {
                 ".cargo/bin",
                 ".npm-global/bin",
                 ".claude/local",
+                ".kimi-code/bin",
             ]
             .map(|p| home.join(p)),
         );

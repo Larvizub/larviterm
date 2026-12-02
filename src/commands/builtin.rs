@@ -278,6 +278,7 @@ pub static CATEGORIES: &[Category] = &[
             ("OpenCode", "opencode"),
             ("OpenCode: seguir la última sesión", "opencode --continue"),
             ("OpenCode: estadísticas", "opencode stats"),
+            ("Kimi Code", "kimi"),
         ],
     },
     Category {

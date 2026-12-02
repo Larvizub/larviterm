@@ -23,10 +23,11 @@ pub enum AgentKind {
     Droid,
     Qwen,
     Kiro,
+    Kimi,
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 12] = [
+    pub const ALL: [AgentKind; 13] = [
         AgentKind::Claude,
         AgentKind::Codex,
         AgentKind::OpenCode,
@@ -39,6 +40,7 @@ impl AgentKind {
         AgentKind::Droid,
         AgentKind::Qwen,
         AgentKind::Kiro,
+        AgentKind::Kimi,
     ];
 
     pub fn id(self) -> &'static str {
@@ -55,6 +57,7 @@ impl AgentKind {
             AgentKind::Droid => "droid",
             AgentKind::Qwen => "qwen",
             AgentKind::Kiro => "kiro",
+            AgentKind::Kimi => "kimi",
         }
     }
 
@@ -76,6 +79,7 @@ impl AgentKind {
             AgentKind::Droid => "Droid",
             AgentKind::Qwen => "Qwen Code",
             AgentKind::Kiro => "Kiro",
+            AgentKind::Kimi => "Kimi Code",
         }
     }
 
@@ -94,6 +98,8 @@ impl AgentKind {
             AgentKind::Droid => &["droid"],
             AgentKind::Qwen => &["qwen", "qwen-code"],
             AgentKind::Kiro => &["kiro-cli"],
+            // Kimi Code (binario nativo) y el antiguo kimi-cli de Python.
+            AgentKind::Kimi => &["kimi", "kimi-cli"],
         }
     }
 
@@ -417,6 +423,28 @@ mod tests {
         assert_eq!(claude_state("waiting"), Some(AgentState::NeedsInput));
         assert_eq!(claude_state("algo-nuevo"), None);
         assert!(claude_session(dir.path(), 43).is_none());
+    }
+
+    #[test]
+    fn kimi() {
+        assert_eq!(detect(&["kimi"]), Some(AgentKind::Kimi));
+        assert_eq!(
+            detect(&["/Users/x/.kimi-code/bin/kimi", "--continue"]),
+            Some(AgentKind::Kimi)
+        );
+        assert_eq!(
+            detect(&[r"C:\Users\x\.kimi-code\bin\kimi.exe"]),
+            Some(AgentKind::Kimi)
+        );
+        // Instalado con uv o pip: un script de Python.
+        assert_eq!(
+            detect(&[
+                "/Users/x/.local/share/uv/tools/kimi-cli/bin/python3",
+                "/Users/x/.local/bin/kimi"
+            ]),
+            Some(AgentKind::Kimi)
+        );
+        assert_eq!(detect(&["vim", "kimi"]), None);
     }
 
     #[test]

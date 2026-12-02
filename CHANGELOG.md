@@ -7,6 +7,7 @@
 - Barra de título propia en Windows, con sus botones de minimizar, maximizar y cerrar, y que se puede arrastrar y encajar en los bordes.
 - Detección de agentes en Windows, también de los instalados con npm, y aviso en la barra de tareas cuando uno te necesita.
 - Las ayudas y la lista de atajos muestran las teclas de cada sistema.
+- Kimi Code se reconoce como agente: aparece en la barra lateral con su estado, como los demás.
 
 ## 0.10.0
 
