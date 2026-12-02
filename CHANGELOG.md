@@ -8,6 +8,8 @@
 - En el Modo Manual se pueden adjuntar imágenes (PNG, JPEG, GIF o WebP): arrastrándolas al panel, pegándolas con ⌘V o con el botón junto a «Enviar». Los vídeos se rechazan con un aviso, porque Claude no puede verlos.
 - Los cambios propuestos se agrupan por archivo en la conversación, en un bloque por mensaje, en lugar de uno a uno; cada archivo desaparece de la lista en cuanto lo revisas.
 
+- Cuatro temas oscuros nuevos, inspirados en los agentes: Claude, Codex, OpenCode y Kimi. Se eligen en Configuración → Apariencia, cuyas tarjetas ahora ocupan varias filas si la ventana es estrecha, o con `theme` en `config.toml`.
+
 - Actualizaciones desde la propia app: al abrirse y una vez al día busca en GitHub una versión nueva, la anuncia en la barra lateral y, en Configuración → Acerca de, muestra sus novedades, la descarga, comprueba su firma y la instala al reiniciar. En macOS sustituye la app; en Windows usa el instalador. Se puede desactivar, y elegir si cuentan las betas.
 
 - Versión para Windows (en pruebas): la terminal usa ConPTY, PowerShell es el shell por defecto y sus bloques de comandos funcionan como en zsh.
