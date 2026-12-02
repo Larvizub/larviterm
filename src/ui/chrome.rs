@@ -1407,7 +1407,11 @@ impl TitlebarArea for Div {
     /// maximizar y encajar en los bordes de la pantalla.
     #[cfg(not(target_os = "macos"))]
     fn titlebar_area(self) -> Self {
+        // Tapa lo de detrás: si no, la raíz, que toma el foco con cada clic, lo
+        // daría por atendido y GPUI no se lo pasaría a Windows (ni arrastre ni
+        // doble clic). Lo mismo con los botones de `window_controls`.
         self.window_control_area(gpui::WindowControlArea::Drag)
+            .occlude()
     }
 }
 
@@ -1444,6 +1448,8 @@ fn window_controls(window: &Window, theme: &Theme) -> impl IntoElement + use<> {
                 }
             })
             .window_control_area(area)
+            // Ver `titlebar_area`: el clic tiene que llegar a Windows.
+            .occlude()
             .child(glyph)
     };
     use gpui::WindowControlArea::{Close, Max, Min};
