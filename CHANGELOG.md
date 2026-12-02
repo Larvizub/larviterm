@@ -5,6 +5,8 @@
 - El botón + de las pestañas abre un menú para elegir con qué empieza: una terminal, una con cualquiera de los agentes instalados (Claude Code, Codex, OpenCode, Kimi Code…) o el Modo Manual.
 - Modo Manual: le pides algo a Claude Code con el modelo que elijas y responde solo con cambios en los archivos, sin explicaciones ni resúmenes (ahorra tokens; su porqué se ve en el código). Cada cambio espera a que entres en el archivo, veas su diff y lo apruebes o lo rechaces (con un motivo, que le llega). Nada se escribe antes. Si le falta algo, pregunta con opciones que se contestan ahí mismo.
 - El Modo Manual solo puede leer y proponer cambios, sin terminal, y tu configuración de Claude Code no puede aprobar nada en su lugar. La pestaña avisa en ámbar (también en la barra lateral y el Dock) cuando te espera, y se restaura con su carpeta y su modelo.
+- En el Modo Manual se pueden adjuntar imágenes (PNG, JPEG, GIF o WebP): arrastrándolas al panel, pegándolas con ⌘V o con el botón junto a «Enviar». Los vídeos se rechazan con un aviso, porque Claude no puede verlos.
+- Los cambios propuestos se agrupan por archivo en la conversación, en un bloque por mensaje, en lugar de uno a uno; cada archivo desaparece de la lista en cuanto lo revisas.
 
 - Actualizaciones desde la propia app: al abrirse y una vez al día busca en GitHub una versión nueva, la anuncia en la barra lateral y, en Configuración → Acerca de, muestra sus novedades, la descarga, comprueba su firma y la instala al reiniciar. En macOS sustituye la app; en Windows usa el instalador. Se puede desactivar, y elegir si cuentan las betas.
 

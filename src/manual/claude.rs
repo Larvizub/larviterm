@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Event, Model};
+use super::{Attachment, Event, Model};
 
 /// Lo único que puede usar: leer, buscar, proponer cambios y preguntar. Sin
 /// terminal ni red, nada escribe en el disco sin pasar por la app.
@@ -85,11 +85,30 @@ fn request(id: &str, body: Value) -> String {
     json!({ "type": "control_request", "request_id": id, "request": body }).to_string()
 }
 
-pub fn user_message(text: &str) -> String {
+/// Un mensaje del usuario; con imágenes, van antes del texto.
+pub fn user_message(text: &str, images: &[Attachment]) -> String {
+    let content = if images.is_empty() {
+        json!(text)
+    } else {
+        let mut blocks: Vec<Value> = images
+            .iter()
+            .map(|a| {
+                json!({
+                    "type": "image",
+                    "source": { "type": "base64", "media_type": a.media_type, "data": a.base64() },
+                })
+            })
+            .collect();
+        // Un bloque de texto vacío lo rechaza la API.
+        if !text.is_empty() {
+            blocks.push(json!({ "type": "text", "text": text }));
+        }
+        Value::Array(blocks)
+    };
     json!({
         "type": "user",
         "session_id": "",
-        "message": { "role": "user", "content": text },
+        "message": { "role": "user", "content": content },
         "parent_tool_use_id": null,
     })
     .to_string()
@@ -301,9 +320,15 @@ mod tests {
 
     #[test]
     fn messages_are_single_json_lines() {
+        let image = Attachment {
+            name: "a.png".into(),
+            media_type: "image/png",
+            data: vec![1, 2, 3],
+        };
         for line in [
             initialize(),
-            user_message("hola\n«adiós»"),
+            user_message("hola\n«adiós»", &[]),
+            user_message("mira\nesto", &[image.clone()]),
             allow("r1", &json!({"a": 1})),
             deny("r2", "no"),
             set_model("m1", "haiku"),
@@ -315,8 +340,17 @@ mod tests {
         let v: Value = serde_json::from_str(&allow("r1", &json!({"x": 2}))).unwrap();
         assert_eq!(v["response"]["request_id"], "r1");
         assert_eq!(v["response"]["response"]["updatedInput"]["x"], 2);
-        let v: Value = serde_json::from_str(&user_message("hola")).unwrap();
+        let v: Value = serde_json::from_str(&user_message("hola", &[])).unwrap();
         assert_eq!(v["message"]["content"], "hola");
+        let v: Value = serde_json::from_str(&user_message("mira", &[image.clone()])).unwrap();
+        let content = &v["message"]["content"];
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content[0]["source"]["media_type"], "image/png");
+        assert_eq!(content[0]["source"]["data"], "AQID");
+        assert_eq!(content[1], json!({"type": "text", "text": "mira"}));
+        // Solo la imagen: sin bloque de texto vacío.
+        let v: Value = serde_json::from_str(&user_message("", &[image])).unwrap();
+        assert_eq!(v["message"]["content"].as_array().unwrap().len(), 1);
     }
 
     #[test]

@@ -6,9 +6,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    HighlightStyle, ScrollHandle, SharedString, StyledText, Subscription, Task, Window, div,
-    prelude::*, px,
+    AnyElement, App, ClipboardEntry, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, HighlightStyle, ImageFormat, PathPromptOptions, ScrollHandle,
+    SharedString, StyledText, Subscription, Task, Window, div, prelude::*, px,
 };
 use serde_json::{Map, Value, json};
 
@@ -22,7 +22,7 @@ use crate::assets::Icon;
 use crate::config::Settings;
 use crate::git::diff::LineKind;
 use crate::manual::diff::{self, Hunk};
-use crate::manual::{self, Agent, Event, Model, change};
+use crate::manual::{self, Agent, Attachment, Event, Model, attachment, change};
 use crate::theme::{ActiveTheme, Theme, alpha, hex};
 
 /// Líneas de diff que se dibujan por cambio; el resto se ve en el archivo.
@@ -68,6 +68,8 @@ struct Change {
     tool: String,
     input: Value,
     path: PathBuf,
+    /// Mensaje del usuario al que responde.
+    turn: usize,
     /// Petición de permiso, cuando el agente ya espera la respuesta.
     request: Option<String>,
     decision: Option<Decision>,
@@ -142,10 +144,12 @@ struct Request {
 }
 
 enum Item {
-    User(String),
+    /// Lo que escribió y los nombres de las imágenes que adjuntó.
+    User(String, Vec<String>),
     /// Lo que dijo el agente en un turno en que no propuso nada.
     Text(String),
-    Change(usize),
+    /// Los archivos que tocan los cambios de un turno, cada uno para revisarlo.
+    Files(usize),
     Question(usize),
     Request(usize),
     Notice(String, bool),
@@ -166,6 +170,8 @@ pub struct ManualView {
     /// Intenta reanudar `session` y aún no ha empezado.
     resuming: bool,
     items: Vec<Item>,
+    /// Mensajes enviados: agrupa los cambios de cada uno.
+    turn: usize,
     /// Lo último que escribió en este turno: no se muestra si propuso algo.
     turn_text: Option<String>,
     /// Cambios, preguntas y permisos que trajo este turno.
@@ -178,6 +184,10 @@ pub struct ManualView {
     /// Archivo que se está revisando.
     review: Option<PathBuf>,
     input: Entity<TextArea>,
+    /// Imágenes que irán con el próximo mensaje.
+    attachments: Vec<Attachment>,
+    /// Por qué no se pudo adjuntar lo último.
+    attach_error: Option<String>,
     reason: Entity<TextInput>,
     scroll: ScrollHandle,
     review_scroll: ScrollHandle,
@@ -230,6 +240,7 @@ impl ManualView {
             session: None,
             resuming: false,
             items: Vec::new(),
+            turn: 0,
             turn_text: None,
             turn_output: 0,
             activity: None,
@@ -238,6 +249,8 @@ impl ManualView {
             requests: Vec::new(),
             review: None,
             input,
+            attachments: Vec::new(),
+            attach_error: None,
             reason,
             scroll: ScrollHandle::new(),
             review_scroll: ScrollHandle::new(),
@@ -483,6 +496,7 @@ impl ManualView {
                 tool: name,
                 input,
                 path,
+                turn: self.turn,
                 request: None,
                 decision: None,
                 sent: false,
@@ -491,7 +505,15 @@ impl ManualView {
             });
             self.turn_output += 1;
             self.activity = None;
-            self.push(Item::Change(self.changes.len() - 1));
+            // Un solo bloque de archivos por turno, donde aparece el primero.
+            let turn = self.turn;
+            if !self
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Files(t) if *t == turn))
+            {
+                self.push(Item::Files(turn));
+            }
             return;
         }
         if name == "AskUserQuestion" {
@@ -659,7 +681,7 @@ impl ManualView {
 
     fn submit(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && self.attachments.is_empty() {
             return;
         }
         if self.phase == Phase::Missing {
@@ -670,26 +692,30 @@ impl ManualView {
             self.start(self.session.clone(), cx);
         }
         self.input.update(cx, |a, cx| a.set_text("", cx));
+        let images = std::mem::take(&mut self.attachments);
+        self.attach_error = None;
         self.review = None;
-        self.push(Item::User(text.clone()));
+        let names = images.iter().map(|a| a.name.clone()).collect();
+        self.push(Item::User(text.clone(), names));
         self.scroll.scroll_to_bottom();
         self.phase = Phase::Working;
+        self.turn += 1;
         self.turn_text = None;
         self.turn_output = 0;
         match &self.agent {
-            Some(agent) => agent.send(&text),
+            Some(agent) => agent.send(&text, &images),
             // Aún arrancando: se envía en cuanto esté.
-            None => self.send_when_started(text, cx),
+            None => self.send_when_started(text, images, cx),
         }
         self.changed(cx);
     }
 
-    fn send_when_started(&mut self, text: String, cx: &mut Context<Self>) {
+    fn send_when_started(&mut self, text: String, images: Vec<Attachment>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             for _ in 0..200 {
                 let sent = this.update(cx, |v, _| match (&v.agent, v.phase) {
                     (Some(agent), _) => {
-                        agent.send(&text);
+                        agent.send(&text, &images);
                         true
                     }
                     (None, Phase::Exited | Phase::Missing) => true,
@@ -731,11 +757,85 @@ impl ManualView {
             agent.set_model(self.model.as_deref().unwrap_or("default"));
         }
         // Antes de empezar ya se ve arriba; después, queda en la conversación.
-        if self.items.iter().any(|i| matches!(i, Item::User(_))) {
+        if self.items.iter().any(|i| matches!(i, Item::User(..))) {
             let name = self.model_name();
             self.notice(format!("Modelo: {name}"), false);
         }
         self.changed(cx);
+    }
+
+    // --- Imágenes adjuntas -----------------------------------------------------------
+
+    fn attach_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let mut errors = Vec::new();
+        for path in paths {
+            match attachment::from_path(path) {
+                Ok(a) => self.attachments.push(a),
+                Err(e) => errors.push(e),
+            }
+        }
+        self.attach_error = (!errors.is_empty()).then(|| errors.join(" "));
+        cx.notify();
+    }
+
+    /// Adjunta las imágenes del portapapeles; `false` si no había ninguna y
+    /// hay que pegar el texto como siempre.
+    fn paste_images(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        let images: Vec<_> = item
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                ClipboardEntry::Image(image) => Some(image),
+                _ => None,
+            })
+            .collect();
+        if images.is_empty() {
+            return false;
+        }
+        let mut errors = Vec::new();
+        for image in images {
+            let name = format!("Imagen pegada {}", self.attachments.len() + 1);
+            let attached = match clipboard_media(image.format) {
+                Some(media) => attachment::from_bytes(name, media, image.bytes.clone()),
+                None => Err(
+                    "La imagen pegada no es PNG, JPEG, GIF ni WebP: guárdala en uno de esos formatos y adjúntala."
+                        .to_string(),
+                ),
+            };
+            match attached {
+                Ok(a) => self.attachments.push(a),
+                Err(e) => errors.push(e),
+            }
+        }
+        self.attach_error = (!errors.is_empty()).then(|| errors.join(" "));
+        cx.notify();
+        true
+    }
+
+    fn pick_images(&mut self, cx: &mut Context<Self>) {
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Adjuntar".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = answer.await {
+                let _ = this.update(cx, |v, cx| v.attach_paths(&paths, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn unattach(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.attachments.len() {
+            self.attachments.remove(i);
+        }
+        self.attach_error = None;
+        cx.notify();
     }
 
     // --- Revisión ---------------------------------------------------------------------
@@ -799,7 +899,7 @@ impl ManualView {
             && !self.changes.iter().any(|c| &c.path == path && c.open())
         {
             self.review = self
-                .files()
+                .files(None)
                 .into_iter()
                 .find(|f| f.open > 0)
                 .map(|f| f.path);
@@ -932,10 +1032,15 @@ impl ManualView {
         cx.notify();
     }
 
-    /// Archivos que tocan los cambios, en el orden en que aparecieron.
-    fn files(&self) -> Vec<FileSummary> {
+    /// Archivos que tocan los cambios (de un turno, o de todos), en el orden
+    /// en que aparecieron.
+    fn files(&self, turn: Option<usize>) -> Vec<FileSummary> {
         let mut out: Vec<FileSummary> = Vec::new();
-        for c in &self.changes {
+        for c in self
+            .changes
+            .iter()
+            .filter(|c| turn.is_none_or(|t| c.turn == t))
+        {
             let (added, removed) = match &c.preview {
                 Ok((hunks, _)) => diff::totals(hunks),
                 Err(_) => (0, 0),
@@ -971,6 +1076,32 @@ struct FileSummary {
     open: usize,
     added: usize,
     removed: usize,
+}
+
+/// Formatos del portapapeles que entiende Claude.
+fn clipboard_media(format: ImageFormat) -> Option<&'static str> {
+    match format {
+        ImageFormat::Png => Some("image/png"),
+        ImageFormat::Jpeg => Some("image/jpeg"),
+        ImageFormat::Gif => Some("image/gif"),
+        ImageFormat::Webp => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// Nombre de una imagen adjunta.
+fn image_chip(name: &str, theme: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .h(px(24.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .bg(theme.wash(0.08))
+        .text_size(px(12.))
+        .child(icon(Icon::Image, 12., hex(theme.muted)))
+        .child(div().max_w(px(200.)).ellipsis().child(label(name.to_string())))
 }
 
 fn preview(tool: &str, input: &Value, cwd: &Path) -> Preview {
@@ -1273,17 +1404,24 @@ impl ManualView {
             }))
     }
 
-    /// Los archivos que el agente quiere cambiar, mientras alguno espere revisión.
-    fn render_files(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let files = self.files();
-        if !files.iter().any(|f| f.open > 0) {
-            return None;
+    /// Archivos de un turno que aún esperan revisión: los revisados desaparecen.
+    fn waiting_files(&self, turn: usize) -> Vec<FileSummary> {
+        self.files(Some(turn))
+            .into_iter()
+            .filter(|f| f.open > 0)
+            .collect()
+    }
+
+    /// Los archivos que el agente quiso cambiar en un turno, en la conversación.
+    fn render_files(&self, turn: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let files = self.waiting_files(turn);
+        if files.is_empty() {
+            return div().into_any_element();
         }
-        let theme = cx.theme().clone();
-        let waiting = files.iter().filter(|f| f.open > 0).count();
-        let title = match (files.len(), waiting) {
-            (1, _) => "1 archivo".to_string(),
-            (n, _) => format!("{n} archivos"),
+        let waiting = files.len();
+        let title = match waiting {
+            1 => "1 archivo".to_string(),
+            n => format!("{n} archivos"),
         };
         let rows: Vec<AnyElement> = files
             .into_iter()
@@ -1291,13 +1429,8 @@ impl ManualView {
             .map(|(i, f)| {
                 let name = relative(&f.path, &self.cwd);
                 let path = f.path.clone();
-                let (text, t) = if f.open > 0 {
-                    ("Por revisar", Tone::Warn)
-                } else {
-                    ("Revisado", Tone::Faint)
-                };
                 div()
-                    .id(("manual-file", i))
+                    .id(("manual-file", turn * 10_000 + i))
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -1313,11 +1446,7 @@ impl ManualView {
                             Icon::FileText
                         },
                         13.,
-                        hex(if f.open > 0 {
-                            theme.warning
-                        } else {
-                            theme.faint
-                        }),
+                        hex(theme.warning),
                     ))
                     .child(
                         div()
@@ -1336,47 +1465,41 @@ impl ManualView {
                                 .child(format!("{} cambios", f.total)),
                         )
                     })
-                    .child(counts(f.added, f.removed, &theme))
-                    .child(chip(text, t, &theme))
+                    .child(counts(f.added, f.removed, theme))
+                    .child(chip("Por revisar", Tone::Warn, theme))
                     .child(icon(Icon::ChevronRight, 11., hex(theme.faint)))
                     .on_click(cx.listener(move |v, _, _, cx| v.open_review(path.clone(), cx)))
                     .into_any_element()
             })
             .collect();
-        Some(
-            div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .px(px(8.))
-                .py(px(8.))
-                .max_h(px(180.))
-                .id("manual-files")
-                .overflow_y_scroll()
-                .border_b_1()
-                .border_color(hex(theme.border))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(8.))
-                        .pb(px(4.))
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(hex(theme.faint))
-                        .child(format!("Cambios propuestos · {title}"))
-                        .when(waiting > 0, |d| {
-                            d.child(
-                                div()
-                                    .text_color(hex(theme.warning))
-                                    .child("entra en cada uno para aprobarlo"),
-                            )
-                        }),
-                )
-                .children(rows),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(4.))
+            .py(px(8.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(alpha(theme.warning, 0.5))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(hex(theme.faint))
+                    .child(format!("Cambios por revisar · {title}"))
+                    .child(
+                        div()
+                            .text_color(hex(theme.warning))
+                            .child("entra en cada uno para aprobarlo"),
+                    ),
+            )
+            .children(rows)
+            .into_any_element()
     }
 
     fn render_conversation(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1384,8 +1507,9 @@ impl ManualView {
         let items: Vec<AnyElement> = self
             .items
             .iter()
-            .enumerate()
-            .map(|(i, item)| self.render_item(i, item, &theme, cx))
+            // Un bloque de archivos ya revisados no deja hueco.
+            .filter(|item| !matches!(item, Item::Files(t) if self.waiting_files(*t).is_empty()))
+            .map(|item| self.render_item(item, &theme, cx))
             .collect();
         let empty = items.is_empty();
         div()
@@ -1453,6 +1577,9 @@ impl ManualView {
                         "Si le falta algo para hacerlos, te lo preguntará aquí con sus opciones.",
                     ))
                     .child(line("Solo puede leer y proponer cambios en esta carpeta: no ejecuta comandos."))
+                    .child(line(
+                        "Puedes adjuntar imágenes: arrástralas aquí, pégalas o usa el botón junto a «Enviar». Los vídeos no los puede ver.",
+                    ))
             })
             .child(
                 div()
@@ -1463,26 +1590,34 @@ impl ManualView {
             )
     }
 
-    fn render_item(
-        &self,
-        i: usize,
-        item: &Item,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_item(&self, item: &Item, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         match item {
-            Item::User(text) => div()
+            Item::User(text, images) => div()
                 .flex()
                 .justify_end()
                 .child(
                     div()
                         .max_w(gpui::relative(0.85))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
                         .px(px(12.))
                         .py(px(8.))
                         .rounded(px(10.))
                         .bg(alpha(theme.accent, 0.14))
                         .text_size(px(13.))
-                        .children(paragraphs(text, theme)),
+                        .when(!images.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(6.))
+                                    .children(images.iter().map(|n| image_chip(n, theme))),
+                            )
+                        })
+                        .when(!text.is_empty(), |d| {
+                            d.child(div().children(paragraphs(text, theme)))
+                        }),
                 )
                 .into_any_element(),
             Item::Text(text) => div()
@@ -1502,77 +1637,10 @@ impl ManualView {
                 ))
                 .child(div().flex_1().min_w_0().children(paragraphs(text, theme)))
                 .into_any_element(),
-            Item::Change(c) => self.render_change_row(i, *c, theme, cx),
+            Item::Files(turn) => self.render_files(*turn, theme, cx),
             Item::Question(q) => self.render_question(*q, theme, cx),
             Item::Request(r) => self.render_request(*r, theme, cx),
         }
-    }
-
-    /// Un cambio en la conversación: lleva a su archivo.
-    fn render_change_row(
-        &self,
-        i: usize,
-        c: usize,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(change) = self.changes.get(c) else {
-            return div().into_any_element();
-        };
-        let (text, t) = change.status();
-        let path = change.path.clone();
-        let (added, removed) = match &change.preview {
-            Ok((hunks, _)) => diff::totals(hunks),
-            Err(_) => (0, 0),
-        };
-        let verb = match (&change.preview, change.tool.as_str()) {
-            (Ok((_, true)), _) => "Crear",
-            (_, "Write") => "Reescribir",
-            _ => "Modificar",
-        };
-        div()
-            .id(("manual-change", i))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(if change.open() {
-                alpha(theme.warning, 0.5)
-            } else {
-                hex(theme.border)
-            })
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.wash(0.06)))
-            .child(icon(Icon::FileText, 13., hex(theme.muted)))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.))
-                    .text_color(hex(theme.muted))
-                    .child(verb),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .ellipsis()
-                    .text_size(px(12.))
-                    .font_family(Settings::get(cx).font_family.clone())
-                    .child(label(relative(&change.path, &self.cwd))),
-            )
-            .child(counts(added, removed, theme))
-            .child(chip(text, t, theme))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.))
-                    .text_color(hex(theme.accent))
-                    .child(if change.open() { "Revisar" } else { "Ver" }),
-            )
-            .on_click(cx.listener(move |v, _, _, cx| v.open_review(path.clone(), cx)))
-            .into_any_element()
     }
 
     fn render_question(&self, q: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -2085,8 +2153,32 @@ impl ManualView {
 
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let can_send =
-            self.phase != Phase::Missing && !self.input.read(cx).text().trim().is_empty();
+        let can_send = self.phase != Phase::Missing
+            && (!self.input.read(cx).text().trim().is_empty() || !self.attachments.is_empty());
+        let chips: Vec<AnyElement> = self
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                image_chip(&a.name, &theme)
+                    .pr(px(4.))
+                    .child(
+                        div()
+                            .id(("manual-unattach", i))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(16.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(hex(theme.border_strong)))
+                            .child(icon(Icon::Close, 10., hex(theme.muted)))
+                            .tooltip(|_, cx| tip("Quitar".into(), cx))
+                            .on_click(cx.listener(move |v, _, _, cx| v.unattach(i, cx))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
         div()
             .flex_none()
             .flex()
@@ -2097,12 +2189,25 @@ impl ManualView {
             .pb(px(10.))
             .border_t_1()
             .border_color(hex(theme.border))
+            .when(!chips.is_empty(), |d| {
+                d.child(div().flex().flex_wrap().gap(px(6.)).children(chips))
+            })
+            .children(self.attach_error.clone().map(|e| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(hex(theme.critical))
+                    .child(label(e))
+            }))
             .child(
                 field(&theme)
                     .items_end()
                     .gap(px(8.))
                     .line_height(px(18.))
                     .child(div().flex_1().min_w_0().child(self.input.clone()))
+                    .child(
+                        icon_button("manual-attach", Icon::Image, "Adjuntar imágenes", &theme)
+                            .on_click(cx.listener(|v, _, _, cx| v.pick_images(cx))),
+                    )
                     .child(
                         button("manual-send", "Enviar", Kind::Primary, can_send, &theme)
                             .when(can_send, |b| {
@@ -2117,9 +2222,9 @@ impl ManualView {
                     .text_size(px(11.))
                     .text_color(hex(theme.faint))
                     .child(if cfg!(target_os = "macos") {
-                        "↩ envía · ⇧↩ salto de línea"
+                        "↩ envía · ⇧↩ salto de línea · arrastra o pega imágenes"
                     } else {
-                        "Intro envía · Mayús+Intro salto de línea"
+                        "Intro envía · Mayús+Intro salto de línea · arrastra o pega imágenes"
                     })
                     .child(div().flex_1())
                     .child(
@@ -2137,8 +2242,25 @@ impl gpui::Render for ManualView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let review = self.review.clone();
+        let dropping = hex(theme.raised);
         div()
             .track_focus(&self.focus)
+            // Pegar una imagen en el campo de instrucciones la adjunta; el
+            // texto lo sigue pegando el campo.
+            .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, window, cx| {
+                if e.keystroke.key == "v"
+                    && crate::actions::text::command(&e.keystroke.modifiers)
+                    && v.input.focus_handle(cx).is_focused(window)
+                    && v.paste_images(cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(dropping))
+            .on_drop(cx.listener(|v, paths: &ExternalPaths, window, cx| {
+                v.attach_paths(paths.paths(), cx);
+                window.focus(&v.input.focus_handle(cx));
+            }))
             .on_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" && (v.review.is_some() || v.model_menu) {
                     v.model_menu = false;
@@ -2154,9 +2276,7 @@ impl gpui::Render for ManualView {
             .child(self.render_toolbar(cx))
             .map(|d| match &review {
                 Some(path) => d.child(self.render_review(path, cx)),
-                None => d
-                    .children(self.render_files(cx))
-                    .child(self.render_conversation(cx)),
+                None => d.child(self.render_conversation(cx)),
             })
             .child(self.render_composer(cx))
     }

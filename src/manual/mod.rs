@@ -4,9 +4,12 @@
 //! De momento lo hace Claude Code: es el que permite que cada permiso lo
 //! conceda otro programa (su protocolo de SDK).
 
+pub mod attachment;
 pub mod change;
 pub mod claude;
 pub mod diff;
+
+pub use attachment::Attachment;
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -195,8 +198,8 @@ impl Agent {
         )
     }
 
-    pub fn send(&self, text: &str) {
-        self.write(claude::user_message(text));
+    pub fn send(&self, text: &str, images: &[Attachment]) {
+        self.write(claude::user_message(text, images));
     }
 
     pub fn allow(&self, request: &str, input: &Value) {
@@ -333,7 +336,7 @@ exit 3
         let agent = Agent::start(&fake(dir.path()), dir.path(), None, None).unwrap();
         let next = || agent.events.recv_blocking().unwrap();
         assert!(matches!(next(), Event::Ready { models } if models[0].value == "haiku"));
-        agent.send("hola");
+        agent.send("hola", &[]);
         assert!(matches!(next(), Event::Started { session, .. } if session == "s1"));
         let Event::Permission { request, tool, .. } = next() else {
             panic!("se esperaba un permiso");
