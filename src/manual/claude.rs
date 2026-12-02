@@ -328,7 +328,7 @@ mod tests {
         for line in [
             initialize(),
             user_message("hola\n«adiós»", &[]),
-            user_message("mira\nesto", &[image.clone()]),
+            user_message("mira\nesto", std::slice::from_ref(&image)),
             allow("r1", &json!({"a": 1})),
             deny("r2", "no"),
             set_model("m1", "haiku"),
@@ -342,7 +342,8 @@ mod tests {
         assert_eq!(v["response"]["response"]["updatedInput"]["x"], 2);
         let v: Value = serde_json::from_str(&user_message("hola", &[])).unwrap();
         assert_eq!(v["message"]["content"], "hola");
-        let v: Value = serde_json::from_str(&user_message("mira", &[image.clone()])).unwrap();
+        let v: Value =
+            serde_json::from_str(&user_message("mira", std::slice::from_ref(&image))).unwrap();
         let content = &v["message"]["content"];
         assert_eq!(content[0]["type"], "image");
         assert_eq!(content[0]["source"]["media_type"], "image/png");

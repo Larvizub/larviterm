@@ -1101,7 +1101,12 @@ fn image_chip(name: &str, theme: &Theme) -> gpui::Div {
         .bg(theme.wash(0.08))
         .text_size(px(12.))
         .child(icon(Icon::Image, 12., hex(theme.muted)))
-        .child(div().max_w(px(200.)).ellipsis().child(label(name.to_string())))
+        .child(
+            div()
+                .max_w(px(200.))
+                .ellipsis()
+                .child(label(name.to_string())),
+        )
 }
 
 fn preview(tool: &str, input: &Value, cwd: &Path) -> Preview {

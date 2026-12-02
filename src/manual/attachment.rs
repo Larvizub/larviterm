@@ -131,7 +131,10 @@ mod tests {
         let png = dir.path().join("Captura.PNG");
         std::fs::write(&png, [1, 2, 3]).unwrap();
         let a = from_path(&png).unwrap();
-        assert_eq!((a.name.as_str(), a.media_type), ("Captura.PNG", "image/png"));
+        assert_eq!(
+            (a.name.as_str(), a.media_type),
+            ("Captura.PNG", "image/png")
+        );
         assert_eq!(a.base64(), "AQID");
 
         let video = dir.path().join("demo.mov");
@@ -142,6 +145,10 @@ mod tests {
         assert!(from_path(&other).unwrap_err().contains("solo se pueden"));
         assert!(from_bytes("x".into(), "image/png", Vec::new()).is_err());
         let big = vec![0; MAX_ENCODED];
-        assert!(from_bytes("x".into(), "image/png", big).unwrap_err().contains("demasiado"));
+        assert!(
+            from_bytes("x".into(), "image/png", big)
+                .unwrap_err()
+                .contains("demasiado")
+        );
     }
 }
