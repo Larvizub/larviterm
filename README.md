@@ -196,13 +196,34 @@ subagentes, y cada mensaje se indexa hasta 8 KB.
 - Diferencias con preparar, quitar o descartar por archivo y por bloque.
 - Historial con grafo, commits sin subir y acciones: revertir, cherry-pick, rama.
 - Ramas, conflictos, enmendar y forzar subida (siempre `--force-with-lease`).
-- Pull requests: crearlos y ver el estado de sus comprobaciones.
+- Pull requests: crear el de la rama y ver sus comprobaciones; su tarjeta lleva a la
+  sección de pull requests.
 - «Redactar» propone el mensaje a partir del diff con el agente de la sesión: Claude
   Code, Codex u OpenCode. Si hay varios abiertos eliges cuál, y se recuerda por
   repositorio. Corre aparte, sin herramientas, así que no toca su conversación.
 
 Lo destructivo pide confirmación; los archivos sin seguimiento van a la papelera.
 Usa tu `git`, así que respeta tu configuración, tus hooks y tus claves SSH.
+
+**Pull requests (⌥⌘G).** Los del repositorio del panel activo, sin salir de la
+terminal. Se filtran en abiertos, los que te piden revisar, los tuyos y cerrados, y
+se buscan por título, autor, rama o «#número». Cada uno muestra su estado, la
+revisión, sus comprobaciones y sus etiquetas; un clic lo despliega con su
+descripción, los revisores, cada comprobación (con enlace) y si se puede fusionar.
+
+- **Fusionar**, con los métodos que permita el repositorio (merge, squash o rebase)
+  y borrando la rama si quieres. Solo se fusiona si su último commit es el que
+  estabas viendo.
+- **Revisar**: aprobar, pedir cambios o comentar (⌘↩ envía). En los tuyos, comentar.
+- **Ver cambios** abre su diff en la app (también con doble clic). «Cambiar a su
+  rama» la trae y la deja activa, aunque venga de un fork.
+- Con clic derecho: marcarlo como listo o volver a borrador, cerrarlo (pide
+  confirmación) o reabrirlo, y copiar su enlace o su rama.
+- El + de la cabecera crea el de la rama actual, como en el panel de cambios.
+
+La lista se actualiza cada minuto mientras está a la vista y muestra los 50 más
+recientes de cada estado. Usa `gh`: va al repositorio que él elija (en un fork, el
+que fijes con `gh repo set-default`).
 
 **GitHub.** En Configuración → GitHub se inicia sesión con un código de un solo
 uso, sin escribir contraseñas en la app. Lo gestiona la herramienta oficial `gh`
@@ -248,6 +269,7 @@ desactivan en Configuración → Acerca de (`updates.check`).
 | ⌘S / ⌃G / ⌘/ | guardar / ir a línea / comentar (en el editor) |
 | ⇧⌘H | historial de sesiones |
 | ⇧⌘G | panel de cambios |
+| ⌥⌘G | pull requests |
 | ⌥⌘P | comandos guardados |
 | ⌘F | buscar (regex) |
 | ⌘↑ / ⌘↓ | bloque anterior / siguiente |
@@ -325,10 +347,10 @@ src/terminal/      PTY, emulador, bloques, teclado, ratón y dibujo
 src/agents/        detección por proceso (libproc y sysctl; en Windows, sysinfo)
 src/usage/         índice SQLite, lectores, precios e informes
 src/sessions/      índice del historial (FTS5) y lectores por agente
-src/git/           estado, diff, historial, operaciones y GitHub
+src/git/           estado, diff, historial, operaciones, GitHub y pull requests
 src/manual/        Modo Manual: protocolo de Claude Code, vista previa y diff
 src/update/        actualizaciones: buscar, descargar, comprobar la firma, instalar
-src/ui/            ventana, paleta, estadísticas, cambios, sesiones y configuración
+src/ui/            ventana, paleta, estadísticas, cambios, pull requests, sesiones y configuración
 src/platform.rs    lo que depende del sistema (ventana, papelera, programas)
 shell/zsh/         integración OSC 133
 shell/pwsh/        lo mismo para PowerShell (Windows)
@@ -343,8 +365,9 @@ shell/pwsh/        lo mismo para PowerShell (Windows)
   algunos no funcionan tal cual.
 - El lector de Codex sigue su formato documentado, pero no se ha contrastado con
   registros reales con consumo.
-- Crear pull requests y publicar repositorios usa `gh`; no se ha probado contra un
-  repositorio real para no crear nada en tu cuenta.
+- Las acciones sobre pull requests (crear, fusionar, revisar, cerrar…) y publicar
+  repositorios usan `gh`; se han probado con un `gh` simulado, no contra un
+  repositorio real, para no tocar nada de tu cuenta.
 - El diff no resalta la sintaxis y los conflictos se resuelven en tu editor.
 - El Modo Manual solo funciona con Claude Code, en una versión reciente (usa
   `--restricted`; si la tuya no lo admite, el panel pide `claude update`). Los demás

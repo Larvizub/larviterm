@@ -261,6 +261,7 @@ fn set_menus(cx: &mut App) {
                 MenuItem::action("Barra lateral", ToggleSidebar),
                 MenuItem::action("Archivos", ToggleFiles),
                 MenuItem::action("Panel de cambios", ToggleChanges),
+                MenuItem::action("Pull requests", TogglePullRequests),
                 MenuItem::separator(),
                 MenuItem::action("Aumentar letra", IncreaseFont),
                 MenuItem::action("Reducir letra", DecreaseFont),

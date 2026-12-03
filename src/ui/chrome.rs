@@ -895,6 +895,18 @@ impl Root {
             )
             .child(
                 icon_button(
+                    "top-pulls",
+                    Icon::PullRequest,
+                    crate::actions::with_key("Pull requests", "cmd-alt-g"),
+                    &theme,
+                )
+                .when(self.side == Some(Side::PullRequests), |d| {
+                    d.bg(theme.wash(0.12))
+                })
+                .on_click(cx.listener(|r, _, w, cx| r.toggle_side(Side::PullRequests, w, cx))),
+            )
+            .child(
+                icon_button(
                     "top-settings",
                     Icon::Settings,
                     crate::actions::with_key("Configuración", "cmd-,"),
@@ -920,6 +932,7 @@ impl Root {
                 Side::Files => self.files.clone().into_any_element(),
                 Side::Changes => self.changes.clone().into_any_element(),
                 Side::Sessions => self.sessions.clone().into_any_element(),
+                Side::PullRequests => self.pulls.clone().into_any_element(),
             })
             .child(
                 div()

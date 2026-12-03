@@ -2,6 +2,10 @@
 
 ## 0.11.0
 
+- Sección de pull requests (⌥⌘G, o su icono junto al de Cambios): los del repositorio del panel activo, filtrados en abiertos, los que te piden revisar, los tuyos y cerrados, con búsqueda por título, autor, rama o número. Cada uno muestra su estado, revisión, comprobaciones y etiquetas; desplegado, su descripción, revisores, cada comprobación con su enlace y si se puede fusionar.
+- Desde ahí se fusiona (merge, squash o rebase, según permita el repositorio, y borrando la rama si quieres; solo si su último commit es el que estabas viendo), se aprueba, se piden cambios o se comenta, se cambia a su rama, se marca como listo o vuelve a borrador, y se cierra o reabre. «Ver cambios» abre su diff dentro de la app.
+- El pull request de la rama, en el panel de cambios, ahora lleva a esa sección en lugar de abrir el navegador. Los pull requests nuevos se crean desde las dos.
+
 - El botón + de las pestañas abre un menú para elegir con qué empieza: una terminal, una con cualquiera de los agentes instalados (Claude Code, Codex, OpenCode, Kimi Code…) o el Modo Manual.
 - Modo Manual: le pides algo a Claude Code con el modelo que elijas y responde solo con cambios en los archivos, sin explicaciones ni resúmenes (ahorra tokens; su porqué se ve en el código). Cada cambio espera a que entres en el archivo, veas su diff y lo apruebes o lo rechaces (con un motivo, que le llega). Nada se escribe antes. Si le falta algo, pregunta con opciones que se contestan ahí mismo.
 - El Modo Manual solo puede leer y proponer cambios, sin terminal, y tu configuración de Claude Code no puede aprobar nada en su lugar. La pestaña avisa en ámbar (también en la barra lateral y el Dock) cuando te espera, y se restaura con su carpeta y su modelo.

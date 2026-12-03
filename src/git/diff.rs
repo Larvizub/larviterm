@@ -65,6 +65,18 @@ pub enum Source {
     Staged(Option<String>),
     Untracked(String),
     Commit(String),
+    /// Todo lo que cambia un pull request, según GitHub.
+    PullRequest(u64),
+}
+
+impl Source {
+    /// Cambia con el disco: hay que volver a leerlo cuando cambia el repositorio.
+    pub fn is_live(&self) -> bool {
+        matches!(
+            self,
+            Source::Unstaged(_) | Source::Staged(_) | Source::Untracked(_)
+        )
+    }
 }
 
 pub fn read(git: &Git, source: &Source) -> Result<Vec<FileDiff>> {
@@ -92,15 +104,22 @@ pub fn read(git: &Git, source: &Source) -> Result<Vec<FileDiff>> {
             args.push(hash);
         }
         Source::Untracked(path) => return Ok(vec![untracked(git, path)?]),
+        Source::PullRequest(n) => {
+            let raw = super::pulls::diff(git, *n)?;
+            return checked(raw.as_bytes());
+        }
     }
-    let raw = git.run_bytes(&args)?;
+    checked(&git.run_bytes(&args)?)
+}
+
+fn checked(raw: &[u8]) -> Result<Vec<FileDiff>> {
     if raw.len() > MAX_PATCH {
         return Err(GitError::new(format!(
             "El diff ocupa {} MB: demasiado para mostrarlo aquí.",
             raw.len() >> 20
         )));
     }
-    Ok(parse(&raw))
+    Ok(parse(raw))
 }
 
 /// Presenta un archivo sin seguimiento como si todo fuera nuevo.

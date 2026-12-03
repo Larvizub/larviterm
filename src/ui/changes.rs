@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, PathBuilder,
-    PromptLevel, SharedString, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px,
-    uniform_list,
+    PromptLevel, SharedString, Subscription, UniformListScrollHandle, Window, canvas, div, point,
+    prelude::*, px, uniform_list,
 };
 
 use super::components::{Ellipsis, agent_badge, icon, icon_button, short_path, tip};
@@ -18,8 +18,8 @@ use super::controls::{
 };
 use super::diff_view::{counts, when};
 use super::github_model::GithubModel;
-use super::input::TextInput;
 use super::label::label;
+use super::pr_form::{PrForm, PrFormEvent};
 use super::repo_model::{RepoEvent, RepoModel};
 use super::text_area::{AreaEvent, TextArea};
 use crate::agents::AgentKind;
@@ -27,7 +27,7 @@ use crate::assets::Icon;
 use crate::config::{self, Settings};
 use crate::git::GitError;
 use crate::git::diff::Source;
-use crate::git::github::{self, Auth, NewPullRequest, PullRequest};
+use crate::git::github::{self, Auth, PullRequest};
 use crate::git::log::{Commit, Ref, Row};
 use crate::git::message::{self, Choice};
 use crate::git::ops::{self, PullMode};
@@ -51,19 +51,14 @@ pub enum ChangesEvent {
     },
     OpenGithubSettings,
     OpenFile(PathBuf),
+    /// Abrir el pull request en su sección.
+    ShowPullRequest(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Changes,
     History,
-}
-
-struct PrForm {
-    title: Entity<TextInput>,
-    body: Entity<TextArea>,
-    base: Entity<TextInput>,
-    draft: bool,
 }
 
 #[derive(Clone)]
@@ -94,7 +89,7 @@ pub struct ChangesPanel {
     /// El último elegido para redactar en cada repositorio.
     chosen: HashMap<PathBuf, AgentKind>,
     writers_open: bool,
-    pr_form: Option<PrForm>,
+    pr_form: Option<(Entity<PrForm>, Subscription)>,
     rows: Vec<ListRow>,
     rows_revision: Option<u64>,
     files_scroll: UniformListScrollHandle,
@@ -714,86 +709,19 @@ impl ChangesPanel {
     }
 
     fn open_pr_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(git) = self.repo.read(cx).git.clone() else {
-            return;
-        };
-        let title = cx.new(|cx| TextInput::new("Título", cx));
-        let body = cx.new(|cx| TextArea::new("Descripción (opcional)", 72., 200., cx));
-        let base = cx.new(|cx| {
-            let mut i = TextInput::new("Rama de destino", cx);
-            i.set_text("main", cx);
-            i
-        });
-        window.focus(&title.focus_handle(cx));
-        cx.spawn({
-            let (title, base) = (title.downgrade(), base.downgrade());
-            async move |_, cx| {
-                let (subject, default) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        (
-                            git.query(&["log", "-1", "--format=%s"]),
-                            github::default_branch(&git).ok(),
-                        )
-                    })
-                    .await;
-                if let Some(s) = subject {
-                    let _ = title.update(cx, |t, cx| {
-                        if t.text().is_empty() {
-                            t.set_text(s, cx)
-                        }
-                    });
-                }
-                if let Some(b) = default {
-                    let _ = base.update(cx, |i, cx| i.set_text(b, cx));
-                }
-            }
-        })
-        .detach();
-        self.pr_form = Some(PrForm {
-            title,
-            body,
-            base,
-            draft: false,
-        });
-        cx.notify();
-    }
-
-    fn create_pr(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = &self.pr_form else { return };
-        let pr = NewPullRequest {
-            title: form.title.read(cx).text().trim().to_string(),
-            body: form.body.read(cx).text().trim().to_string(),
-            base: form.base.read(cx).text().trim().to_string(),
-            draft: form.draft,
-        };
-        if pr.title.is_empty() || pr.base.is_empty() {
+        if self.repo.read(cx).git.is_none() {
             return;
         }
-        let panel = cx.entity().downgrade();
-        self.repo.update(cx, |r, cx| {
-            r.run(
-                "Creando pull request…",
-                move |git| {
-                    let s = crate::git::status::read(git)?;
-                    // GitHub solo ve lo que está subido.
-                    if s.head.ahead > 0 || s.head.upstream.is_none() || s.head.upstream_gone {
-                        ops::push(git, &s)?;
-                    }
-                    github::create_pull_request(git, &pr)
-                },
-                move |r, url: String, cx| {
-                    let _ = panel.update(cx, |p, cx| {
-                        p.pr_form = None;
-                        cx.notify();
-                    });
-                    cx.open_url(&url);
-                    r.notice("Pull request creado", cx);
-                    r.refresh_pull_request(cx);
-                },
-                cx,
-            )
+        let form = cx.new(|cx| PrForm::new(self.repo.clone(), window, cx));
+        let subscription = cx.subscribe(&form, |p, _, event, cx| {
+            if let PrFormEvent::Created(url) = event {
+                cx.open_url(url);
+            }
+            p.pr_form = None;
+            cx.notify();
         });
+        self.pr_form = Some((form, subscription));
+        cx.notify();
     }
 
     // --- Dibujo -------------------------------------------------------------------
@@ -1810,11 +1738,16 @@ impl ChangesPanel {
         repo.slug.as_ref()?;
         self.github.read(cx).login_name()?;
         let theme = cx.theme().clone();
-        if let Some(form) = &self.pr_form {
-            return Some(self.pr_form_view(form, &theme, cx));
+        if let Some((form, _)) = &self.pr_form {
+            return Some(form.clone().into_any_element());
         }
         if let Some(pr) = repo.pull_request.clone() {
-            return Some(pr_card(pr, &theme));
+            let number = pr.number;
+            return Some(pr_card(
+                pr,
+                &theme,
+                cx.listener(move |_, _, _, cx| cx.emit(ChangesEvent::ShowPullRequest(number))),
+            ));
         }
         let branch = s.head.branch.as_deref()?;
         if matches!(branch, "main" | "master") || s.head.oid.is_none() {
@@ -1838,68 +1771,6 @@ impl ChangesPanel {
                 )
                 .into_any_element(),
         )
-    }
-
-    fn pr_form_view(&self, form: &PrForm, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let busy = self.repo.read(cx).busy.is_some();
-        let ready = !busy && !form.title.read(cx).text().trim().is_empty();
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .mx(px(12.))
-            .mt(px(8.))
-            .p(px(10.))
-            .rounded(px(9.))
-            .bg(hex(theme.raised))
-            .text_size(px(12.))
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child("Nuevo pull request"),
-            )
-            .child(field(theme).child(form.title.clone()))
-            .child(field(theme).line_height(px(17.)).child(form.body.clone()))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().text_color(hex(theme.muted)).child("Hacia"))
-                    .child(field(theme).flex_1().min_w_0().child(form.base.clone())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(toggle("pr-draft", form.draft, theme).on_click(cx.listener(
-                        |p, _, _, cx| {
-                            if let Some(f) = &mut p.pr_form {
-                                f.draft = !f.draft;
-                                cx.notify();
-                            }
-                        },
-                    )))
-                    .child("Borrador")
-                    .child(div().flex_1())
-                    .child(
-                        button("pr-cancel", "Cancelar", Kind::Secondary, true, theme).on_click(
-                            cx.listener(|p, _, _, cx| {
-                                p.pr_form = None;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        button("pr-create", "Crear", Kind::Primary, ready, theme)
-                            .when(ready, |d| {
-                                d.on_click(cx.listener(|p, _, _, cx| p.create_pr(cx)))
-                            }),
-                    ),
-            )
-            .into_any_element()
     }
 
     fn account_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -2040,7 +1911,11 @@ impl Render for ChangesPanel {
     }
 }
 
-fn pr_card(pr: PullRequest, theme: &Theme) -> AnyElement {
+fn pr_card(
+    pr: PullRequest,
+    theme: &Theme,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let (state, color) = match (pr.state.as_str(), pr.draft) {
         ("MERGED", _) => ("fusionado", theme.series[5]),
         ("CLOSED", _) => ("cerrado", theme.critical),
@@ -2058,7 +1933,6 @@ fn pr_card(pr: PullRequest, theme: &Theme) -> AnyElement {
         pr.title, pr.base, c.passed, c.failed, c.pending
     )
     .into();
-    let url = pr.url.clone();
     div()
         .id("pr")
         .flex_none()
@@ -2102,7 +1976,7 @@ fn pr_card(pr: PullRequest, theme: &Theme) -> AnyElement {
                         .child(format!("{mark}{n}"))
                 }),
         )
-        .on_click(move |_, _, cx| cx.open_url(&url))
+        .on_click(on_click)
         .into_any_element()
 }
 

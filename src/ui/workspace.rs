@@ -21,6 +21,7 @@ use super::input::{InputEvent, TextInput};
 use super::manual::{ManualEvent, ManualView};
 use super::palette::{Command, Entry, Palette, PaletteEvent};
 use super::projects::{OpenIn, ProjectMenu};
+use super::pulls::{PullsEvent, PullsPanel};
 use super::repo_model::{RepoEvent, RepoModel};
 use super::sessions::{SessionsEvent, SessionsPanel};
 use super::settings::{Section, SettingsEvent, SettingsView};
@@ -29,6 +30,8 @@ use crate::actions::*;
 use crate::agents::{AgentKind, AgentState, Monitor, PaneProcess};
 use crate::assets::Icon;
 use crate::config::{self, Config, Settings};
+use crate::git::diff::Source;
+use crate::git::log::Commit;
 use crate::git::ops;
 use crate::layout::{Axis, Direction, Divider, Node, PaneId, Preset, Rect};
 use crate::limits::{self, Snapshot};
@@ -113,6 +116,7 @@ pub enum Side {
     Files,
     Changes,
     Sessions,
+    PullRequests,
 }
 
 /// Vista que ocupa el área central en lugar de los paneles.
@@ -142,6 +146,7 @@ pub struct Root {
     pub(super) repo: Entity<RepoModel>,
     pub(super) changes: Entity<ChangesPanel>,
     pub(super) sessions: Entity<SessionsPanel>,
+    pub(super) pulls: Entity<PullsPanel>,
     /// Panel abierto a la derecha.
     pub(super) side: Option<Side>,
     pub(super) side_width: f32,
@@ -208,6 +213,7 @@ impl Root {
         let repo = cx.new(|_| RepoModel::new());
         let changes = cx.new(|cx| ChangesPanel::new(repo.clone(), github.clone(), cx));
         let sessions = cx.new(SessionsPanel::new);
+        let pulls = cx.new(|cx| PullsPanel::new(repo.clone(), github.clone(), cx));
         let files = cx.new(FilesPanel::new);
         let mut commands_notice = None;
         let commands = cx.new(|cx| {
@@ -227,9 +233,15 @@ impl Root {
             repo: repo.clone(),
             changes: changes.clone(),
             sessions: sessions.clone(),
-            side: match (session.changes_open, session.sessions_open) {
-                (true, _) => Some(Side::Changes),
-                (_, true) => Some(Side::Sessions),
+            pulls: pulls.clone(),
+            side: match (
+                session.changes_open,
+                session.sessions_open,
+                session.pulls_open,
+            ) {
+                (true, _, _) => Some(Side::Changes),
+                (_, true, _) => Some(Side::Sessions),
+                (_, _, true) => Some(Side::PullRequests),
                 _ => session.files_open.then_some(Side::Files),
             },
             side_width: session.changes_width.unwrap_or(380.0),
@@ -308,9 +320,18 @@ impl Root {
                 root.on_files_event(event, window, cx)
             }),
         );
+        root._subscriptions.push(
+            cx.subscribe_in(&pulls, window, |root, _, event, window, cx| {
+                root.on_pulls_event(event, window, cx)
+            }),
+        );
         match root.side {
             Some(Side::Sessions) => sessions.update(cx, |s, cx| s.set_active(true, cx)),
             Some(Side::Files) => files.update(cx, |f, cx| f.set_active(true, cx)),
+            Some(Side::PullRequests) => {
+                root.follow_repo(cx);
+                pulls.update(cx, |p, cx| p.set_active(true, cx));
+            }
             _ => {}
         }
         root._subscriptions
@@ -544,6 +565,7 @@ impl Root {
             changes_open: self.side == Some(Side::Changes),
             sessions_open: self.side == Some(Side::Sessions),
             files_open: self.side == Some(Side::Files),
+            pulls_open: self.side == Some(Side::PullRequests),
             changes_width: Some(self.side_width),
             window: Some(self.window_bounds),
         }
@@ -1935,6 +1957,11 @@ impl Root {
             action(Icon::Files, "Archivos del proyecto", Box::new(ToggleFiles)),
             action(Icon::Branch, "Panel de cambios", Box::new(ToggleChanges)),
             action(
+                Icon::PullRequest,
+                "Pull requests",
+                Box::new(TogglePullRequests),
+            ),
+            action(
                 Icon::History,
                 "Historial de sesiones",
                 Box::new(ToggleSessions),
@@ -2217,6 +2244,13 @@ impl Root {
             .update(cx, |s, cx| s.set_active(side == Some(Side::Sessions), cx));
         self.files
             .update(cx, |f, cx| f.set_active(side == Some(Side::Files), cx));
+        if side == Some(Side::PullRequests) {
+            // Primero el repositorio: la sección muestra el del panel activo.
+            self.follow_repo(cx);
+        }
+        self.pulls.update(cx, |p, cx| {
+            p.set_active(side == Some(Side::PullRequests), cx)
+        });
         match side {
             Some(Side::Files) => {
                 self.sync_files(cx);
@@ -2233,6 +2267,13 @@ impl Root {
             Some(Side::Sessions) => {
                 self.poll_sessions(cx);
                 self.sessions.update(cx, |s, cx| s.focus_search(window, cx));
+            }
+            Some(Side::PullRequests) => {
+                self.repo.update(cx, |r, cx| {
+                    r.refresh(cx);
+                    r.refresh_pull_request(cx);
+                });
+                self.pulls.update(cx, |p, cx| p.focus_search(window, cx));
             }
             None => self.focus_active(window, cx),
         }
@@ -2281,7 +2322,7 @@ impl Root {
     }
 
     fn poll_repo(&mut self, window_active: bool, cx: &mut Context<Self>) {
-        if self.side != Some(Side::Changes) {
+        if !matches!(self.side, Some(Side::Changes | Side::PullRequests)) {
             return;
         }
         self.follow_repo(cx);
@@ -2295,6 +2336,7 @@ impl Root {
         if self.last_pr_check.elapsed() > PR_CHECK {
             self.last_pr_check = Instant::now();
             self.repo.update(cx, |r, cx| r.refresh_pull_request(cx));
+            self.pulls.update(cx, |p, cx| p.poll(cx));
         }
         if Settings::get(cx).config.git.auto_fetch && self.last_fetch.elapsed() > AUTO_FETCH {
             self.last_fetch = Instant::now();
@@ -2325,23 +2367,51 @@ impl Root {
                 source,
                 title,
                 commit,
-            } => {
-                let Some(git) = self.repo.read(cx).git.clone() else {
-                    return;
-                };
-                let repo = self.repo.clone();
-                let (source, title, commit) = (source.clone(), title.clone(), commit.clone());
-                let view = cx.new(|cx| DiffView::new(repo, git, source, title, commit, cx));
-                let subscription =
-                    cx.subscribe_in(&view, window, |root, _, event, window, cx| match event {
-                        DiffEvent::Close => root.close_overlay(window, cx),
-                        DiffEvent::BranchFrom(hash) => {
-                            root.new_branch(Some(hash.clone()), window, cx)
-                        }
-                        DiffEvent::Notice(text) => root.show_toast(text.clone(), cx),
-                    });
-                self.set_overlay(Overlay::Diff(view), subscription, window, cx);
+            } => self.open_diff(source.clone(), title.clone(), commit.clone(), window, cx),
+            ChangesEvent::ShowPullRequest(number) => {
+                self.show_side(Some(Side::PullRequests), window, cx);
+                self.pulls.update(cx, |p, cx| p.reveal(*number, cx));
             }
+        }
+    }
+
+    fn open_diff(
+        &mut self,
+        source: Source,
+        title: SharedString,
+        commit: Option<Commit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(git) = self.repo.read(cx).git.clone() else {
+            return;
+        };
+        let repo = self.repo.clone();
+        let view = cx.new(|cx| DiffView::new(repo, git, source, title, commit, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, |root, _, event, window, cx| match event {
+                DiffEvent::Close => root.close_overlay(window, cx),
+                DiffEvent::BranchFrom(hash) => root.new_branch(Some(hash.clone()), window, cx),
+                DiffEvent::Notice(text) => root.show_toast(text.clone(), cx),
+            });
+        self.set_overlay(Overlay::Diff(view), subscription, window, cx);
+    }
+
+    // --- Pull requests ------------------------------------------------------------------
+
+    fn on_pulls_event(&mut self, event: &PullsEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            PullsEvent::Close => self.show_side(None, window, cx),
+            PullsEvent::Blur => self.focus_active(window, cx),
+            PullsEvent::Notice(text) => self.show_toast(text.clone(), cx),
+            PullsEvent::OpenGithubSettings => self.open_settings(Some(Section::Github), window, cx),
+            PullsEvent::OpenDiff { number, title } => self.open_diff(
+                Source::PullRequest(*number),
+                title.clone(),
+                None,
+                window,
+                cx,
+            ),
         }
     }
 
@@ -2801,6 +2871,7 @@ impl Root {
             ToggleChanges => |r, w, cx| r.toggle_side(Side::Changes, w, cx);
             ToggleSessions => |r, w, cx| r.toggle_side(Side::Sessions, w, cx);
             ToggleFiles => |r, w, cx| r.toggle_side(Side::Files, w, cx);
+            TogglePullRequests => |r, w, cx| r.toggle_side(Side::PullRequests, w, cx);
             SaveFile => |r, w, cx| r.save_active(cx);
             CycleTheme => |r, w, cx| r.cycle_theme(w, cx);
             NewRootTab => |r, w, cx| r.open_root(w, cx);

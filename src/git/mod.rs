@@ -7,6 +7,7 @@ pub mod github;
 pub mod log;
 pub mod message;
 pub mod ops;
+pub mod pulls;
 pub mod status;
 
 use std::fmt;

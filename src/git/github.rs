@@ -59,7 +59,7 @@ impl Auth {
     }
 }
 
-fn gh() -> Result<Command> {
+pub(super) fn gh() -> Result<Command> {
     let path = env::find("gh").ok_or_else(|| GitError::new("GitHub CLI no está instalado."))?;
     let mut c = crate::platform::command(path);
     c.env("PATH", env::user_path())
@@ -69,7 +69,7 @@ fn gh() -> Result<Command> {
     Ok(c)
 }
 
-fn run(dir: Option<&Path>, args: &[&str]) -> Result<String> {
+pub(super) fn run(dir: Option<&Path>, args: &[&str]) -> Result<String> {
     let mut c = gh()?;
     if let Some(d) = dir {
         c.current_dir(d);
@@ -83,6 +83,31 @@ fn run(dir: Option<&Path>, args: &[&str]) -> Result<String> {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         Err(GitError::from_output(&output.stderr, &output.stdout))
+    }
+}
+
+/// Como `run`, pasando `input` por la entrada estándar (los textos largos, como
+/// la descripción de un pull request, van con `--body-file -`).
+pub(super) fn run_input(dir: &Path, args: &[&str], input: &str) -> Result<String> {
+    let mut child = gh()?
+        .current_dir(dir)
+        .env("GH_PROMPT_DISABLED", "1")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| GitError::new(e.to_string()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| GitError::new(e.to_string()))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(GitError::from_output(&out.stderr, &out.stdout))
     }
 }
 
@@ -287,6 +312,51 @@ pub struct Checks {
     pub pending: usize,
 }
 
+impl Checks {
+    /// Recuento del `statusCheckRollup` de un pull request.
+    pub fn of(rollup: &Value) -> Self {
+        let mut checks = Checks::default();
+        for c in rollup.as_array().into_iter().flatten() {
+            match outcome(c) {
+                Outcome::Passed | Outcome::Skipped => checks.passed += 1,
+                Outcome::Failed => checks.failed += 1,
+                Outcome::Pending => checks.pending += 1,
+            }
+        }
+        checks
+    }
+
+    pub fn total(&self) -> usize {
+        self.passed + self.failed + self.pending
+    }
+}
+
+/// Resultado de una comprobación.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Passed,
+    /// Omitida o neutra: no impide nada.
+    Skipped,
+    Failed,
+    Pending,
+}
+
+pub fn outcome(c: &Value) -> Outcome {
+    // Las comprobaciones modernas traen status+conclusion; las clásicas, state.
+    let text = |k: &str| c[k].as_str().unwrap_or_default().to_uppercase();
+    let (status, conclusion, state) = (text("status"), text("conclusion"), text("state"));
+    let result = if !state.is_empty() { state } else { conclusion };
+    match result.as_str() {
+        "SUCCESS" => Outcome::Passed,
+        "NEUTRAL" | "SKIPPED" => Outcome::Skipped,
+        "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => {
+            Outcome::Failed
+        }
+        _ if status == "COMPLETED" => Outcome::Passed,
+        _ => Outcome::Pending,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PullRequest {
     pub number: u64,
@@ -309,20 +379,7 @@ pub fn pull_request(git: &Git) -> Result<Option<PullRequest>> {
 
 fn parse_pr(json: &str) -> Option<PullRequest> {
     let v: Value = serde_json::from_str(json).ok()?;
-    let mut checks = Checks::default();
-    for c in v["statusCheckRollup"].as_array().into_iter().flatten() {
-        // Las comprobaciones modernas traen status+conclusion; las clásicas, state.
-        let text = |k: &str| c[k].as_str().unwrap_or_default().to_uppercase();
-        let (status, conclusion, state) = (text("status"), text("conclusion"), text("state"));
-        let outcome = if !state.is_empty() { state } else { conclusion };
-        match outcome.as_str() {
-            "SUCCESS" | "NEUTRAL" | "SKIPPED" => checks.passed += 1,
-            "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED"
-            | "STARTUP_FAILURE" => checks.failed += 1,
-            _ if status == "COMPLETED" => checks.passed += 1,
-            _ => checks.pending += 1,
-        }
-    }
+    let checks = Checks::of(&v["statusCheckRollup"]);
     Some(PullRequest {
         number: v["number"].as_u64()?,
         title: v["title"].as_str()?.to_string(),
@@ -379,25 +436,7 @@ pub fn create_pull_request(git: &Git, pr: &NewPullRequest) -> Result<String> {
     if pr.draft {
         args.push("--draft");
     }
-    let mut child = gh()?
-        .current_dir(git.root())
-        .env("GH_PROMPT_DISABLED", "1")
-        .args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| GitError::new(e.to_string()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(pr.body.as_bytes());
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| GitError::new(e.to_string()))?;
-    if !out.status.success() {
-        return Err(GitError::from_output(&out.stderr, &out.stdout));
-    }
-    String::from_utf8_lossy(&out.stdout)
+    run_input(git.root(), &args, &pr.body)?
         .lines()
         .rev()
         .find(|l| l.starts_with("https://"))

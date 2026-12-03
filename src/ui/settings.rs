@@ -992,6 +992,7 @@ impl SettingsView {
                 &[
                     ("cmd-shift-g", "Panel de cambios"),
                     ("cmd-enter", "Commit (en el mensaje)"),
+                    ("alt-cmd-g", "Pull requests"),
                     ("n", "Bloque siguiente (en el diff)"),
                     ("p", "Bloque anterior (en el diff)"),
                     ("escape", "Cerrar el diff"),

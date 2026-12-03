@@ -18,6 +18,7 @@ pub struct Session {
     pub changes_open: bool,
     pub sessions_open: bool,
     pub files_open: bool,
+    pub pulls_open: bool,
     /// Ancho del panel derecho (cambios o sesiones).
     pub changes_width: Option<f32>,
     /// x, y, ancho, alto
@@ -158,6 +159,7 @@ mod tests {
             changes_open: false,
             sessions_open: true,
             files_open: false,
+            pulls_open: true,
             changes_width: Some(400.0),
             window: Some([1.0, 2.0, 3.0, 4.0]),
         };

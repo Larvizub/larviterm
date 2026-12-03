@@ -64,6 +64,7 @@ actions!(
         ToggleChanges,
         ToggleSessions,
         ToggleFiles,
+        TogglePullRequests,
         SaveFile,
         GithubAccount,
         TogglePalette,
@@ -150,6 +151,7 @@ pub fn bind(cx: &mut App) {
     key!("cmd-shift-g", ToggleChanges, None);
     key!("cmd-shift-h", ToggleSessions, None);
     key!("cmd-shift-e", ToggleFiles, None);
+    key!("cmd-alt-g", TogglePullRequests, None);
     // Editor
     key!("cmd-s", SaveFile, None);
     key!("cmd-c", Copy, E);
@@ -265,6 +267,7 @@ const WINDOWS: &[(&str, &str)] = &[
     ("cmd-shift-g", "alt-shift-g"),
     ("cmd-shift-h", "alt-shift-h"),
     ("cmd-shift-e", "alt-shift-e"),
+    ("cmd-alt-g", "ctrl-shift-g"),
     // Guardar va con Ctrl+S, solo en el editor (ver `bind`).
     ("cmd-s", ""),
     ("cmd-p", "ctrl-shift-p"),

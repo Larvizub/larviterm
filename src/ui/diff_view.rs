@@ -77,8 +77,8 @@ impl DiffView {
     ) -> Self {
         cx.observe(&repo, |v, repo, cx| {
             let revision = repo.read(cx).revision;
-            // Un commit no cambia; lo demás se vuelve a leer.
-            if revision != v.revision && v.commit.is_none() {
+            // Un commit o un pull request no cambian con el disco; lo demás se vuelve a leer.
+            if revision != v.revision && v.source.is_live() {
                 v.revision = revision;
                 v.load(cx);
             }
@@ -429,10 +429,10 @@ impl DiffView {
             .border_b_1()
             .border_color(hex(theme.border))
             .child(icon(
-                if self.commit.is_some() {
-                    Icon::Clock
-                } else {
-                    Icon::Layers
+                match self.source {
+                    Source::PullRequest(_) => Icon::PullRequest,
+                    _ if self.commit.is_some() => Icon::Clock,
+                    _ => Icon::Layers,
                 },
                 14.,
                 hex(theme.muted),
