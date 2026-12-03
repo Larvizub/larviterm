@@ -28,6 +28,9 @@ use crate::git::pulls::{self, Decision, Detail, Merge, Method, RepoInfo, State, 
 use crate::git::{Git, GitError};
 use crate::theme::{ActiveTheme, Theme, alpha, hex};
 
+const REVIEW_HINT: &str =
+    "Pide al agente de la sesión que lo revise y diga si se puede fusionar sin conflictos";
+
 /// Una lista más vieja que esto se vuelve a pedir al mostrarla.
 const STALE: Duration = Duration::from_secs(30);
 /// Comprobaciones que se ven en el detalle; el resto, en GitHub.
@@ -42,6 +45,11 @@ pub enum PullsEvent {
     OpenDiff {
         number: u64,
         title: SharedString,
+    },
+    /// Pedirle al agente de la sesión que revise uno.
+    AskReview {
+        number: u64,
+        prompt: String,
     },
 }
 
@@ -797,6 +805,22 @@ impl PullsPanel {
         cx.notify();
     }
 
+    /// El agente de la sesión lo revisa y dice si se puede fusionar.
+    fn ask_review(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.menu = None;
+        let slug = self
+            .info
+            .as_ref()
+            .map(|i| i.slug.clone())
+            .or_else(|| self.key.as_ref().map(|k| k.slug.clone()));
+        let (Some(pr), Some(slug)) = (self.summary(number), slug) else {
+            return;
+        };
+        let prompt = review_prompt(pr, &slug);
+        cx.emit(PullsEvent::AskReview { number, prompt });
+        cx.notify();
+    }
+
     fn open_diff(&mut self, number: u64, cx: &mut Context<Self>) {
         self.menu = None;
         let Some(pr) = self.summary(number) else {
@@ -1245,11 +1269,22 @@ impl PullsPanel {
                 .into_any_element(),
             );
         }
+        if open {
+            buttons.push(
+                button(("ask-review", n), "Revisar", Kind::Secondary, true, theme)
+                    .tooltip(|_, cx| tip(REVIEW_HINT.into(), cx))
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        cx.stop_propagation();
+                        p.ask_review(n, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
         if open && !busy_here {
             let (text, reply) = if mine {
                 ("Comentar…", Reply::Comment)
             } else {
-                ("Revisar…", Reply::Approve)
+                ("Responder…", Reply::Approve)
             };
             buttons.push(
                 button(("reply", n), text, Kind::Secondary, true, theme)
@@ -1556,7 +1591,7 @@ impl PullsPanel {
                     if mine {
                         format!("Comentar en #{}", pr.number)
                     } else {
-                        format!("Revisar #{}", pr.number)
+                        format!("Responder a #{}", pr.number)
                     },
                     &pr.title,
                     theme,
@@ -1648,19 +1683,25 @@ impl PullsPanel {
             );
         }
         if open {
-            panel = panel.child(menu_separator(theme)).child(
-                menu_item(
-                    "m-reply",
-                    if mine { "Comentar…" } else { "Revisar…" },
-                    true,
-                    theme,
+            panel = panel
+                .child(menu_separator(theme))
+                .child(
+                    menu_item("m-review", "Revisar con el agente", true, theme)
+                        .on_click(cx.listener(move |p, _, _, cx| p.ask_review(n, cx))),
                 )
-                .on_click(cx.listener(move |p, _, w, cx| {
-                    p.selected = Some(n);
-                    let reply = if mine { Reply::Comment } else { Reply::Approve };
-                    p.open_composer(n, reply, w, cx)
-                })),
-            );
+                .child(
+                    menu_item(
+                        "m-reply",
+                        if mine { "Comentar…" } else { "Responder…" },
+                        true,
+                        theme,
+                    )
+                    .on_click(cx.listener(move |p, _, w, cx| {
+                        p.selected = Some(n);
+                        let reply = if mine { Reply::Comment } else { Reply::Approve };
+                        p.open_composer(n, reply, w, cx)
+                    })),
+                );
             if !pr.draft && can_write {
                 panel = panel.child(
                     menu_item("m-merge", "Fusionar…", idle, theme).when(idle, |d| {
@@ -2095,6 +2136,28 @@ fn merge_line(merge: Merge, base: &str, theme: &Theme) -> Div {
         .child(div().ellipsis().child(label(text)))
 }
 
+/// Lo que se le pide al agente. En una sola línea: hay agentes que envían
+/// cada línea como un mensaje.
+fn review_prompt(pr: &Summary, slug: &str) -> String {
+    let n = pr.number;
+    let base = &pr.base;
+    let head = if pr.from_fork {
+        format!("{}:{}", pr.author, pr.head)
+    } else {
+        pr.head.clone()
+    };
+    let title = pr.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!(
+        "Revisa el pull request #{n} de {slug}: «{title}», de {head} a {base}. \
+         Lee su descripción y sus cambios (gh pr view {n}, gh pr diff {n}) y busca errores o \
+         riesgos. Comprueba si se puede fusionar en {base} sin conflictos (gh pr view {n} \
+         --json mergeable,mergeStateStatus, o prueba la fusión con git merge-tree sin tocar \
+         la copia de trabajo) y cómo van sus comprobaciones (gh pr checks {n}). Termina con \
+         un veredicto claro: si está listo para fusionar o qué hay que resolver antes. No lo \
+         fusiones, no cambies de rama ni modifiques archivos: solo revisa e informa."
+    )
+}
+
 fn placeholder(reply: Reply) -> &'static str {
     match reply {
         Reply::Comment => "Comentario",
@@ -2180,6 +2243,40 @@ mod tests {
         let e = excerpt(&long.join("\n"));
         assert!(e.starts_with("línea 1\n") && e.ends_with("línea 10\n…"));
         assert!(excerpt(&"x".repeat(900)).ends_with('…'));
+    }
+
+    #[test]
+    fn review_prompt_names_the_pull_request_in_one_line() {
+        let pr = Summary {
+            number: 42,
+            title: "Arregla\nel  login".into(),
+            url: "https://github.com/yo/app/pull/42".into(),
+            state: State::Open,
+            draft: false,
+            author: "ana".into(),
+            head: "fix-login".into(),
+            head_oid: "abc".into(),
+            base: "main".into(),
+            from_fork: true,
+            created: 0,
+            updated: 0,
+            decision: Decision::None,
+            checks: Default::default(),
+            labels: Vec::new(),
+            additions: 1,
+            deletions: 1,
+            files: 1,
+            requested: Vec::new(),
+        };
+        let p = review_prompt(&pr, "yo/app");
+        assert!(!p.contains('\n'), "{p}");
+        assert!(
+            p.starts_with(
+                "Revisa el pull request #42 de yo/app: «Arregla el login», de ana:fix-login a main."
+            ),
+            "{p}"
+        );
+        assert!(p.contains("gh pr diff 42") && p.contains("fusionar en main sin conflictos"));
     }
 
     #[test]

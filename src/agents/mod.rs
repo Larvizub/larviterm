@@ -108,6 +108,19 @@ impl AgentKind {
         self.commands()[0]
     }
 
+    /// La orden que lo abre en modo interactivo con una primera petición, ya
+    /// citada para el shell. `None` si no se sabe cómo pasársela.
+    pub fn command_with_prompt(self, quoted: &str) -> Option<String> {
+        let cmd = self.id_command();
+        match self {
+            AgentKind::Claude | AgentKind::Codex | AgentKind::Cursor => {
+                Some(format!("{cmd} {quoted}"))
+            }
+            AgentKind::Gemini | AgentKind::Qwen => Some(format!("{cmd} -i {quoted}")),
+            _ => None,
+        }
+    }
+
     /// Posición fija en la paleta categórica. Los agentes sin color propio
     /// comparten el último tono y se distinguen por su etiqueta.
     pub fn series_slot(self) -> usize {
