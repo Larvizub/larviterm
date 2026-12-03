@@ -2591,7 +2591,7 @@ dependencies = [
 
 [[package]]
 name = "larviterm"
-version = "0.11.0-beta.8"
+version = "0.11.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
