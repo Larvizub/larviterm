@@ -213,7 +213,8 @@ descripción, los revisores, cada comprobación (con enlace) y si se puede fusio
 
 - **Fusionar**, con los métodos que permita el repositorio (merge, squash o rebase)
   y borrando la rama si quieres. Solo se fusiona si su último commit es el que
-  estabas viendo.
+  estabas viendo. Si estás en la rama destino y tu copia se queda atrás, un aviso
+  ofrece traer lo fusionado antes de compilar o desplegar.
 - **Revisar**: el agente de la sesión (Claude Code, Codex u OpenCode; la flecha
   elige otro) revisa el diff y dice si se puede fusionar: los conflictos según
   GitHub y cada problema con su línea, su gravedad y el arreglo que propone. Corre

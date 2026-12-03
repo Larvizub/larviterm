@@ -1,5 +1,10 @@
 # Registro de cambios
 
+## 0.12.1
+
+- Al fusionar un pull request desde la app en la rama en la que estás, tu copia sigue sin lo fusionado hasta traerlo: compilar o desplegar antes deja fuera esos cambios. Ahora la app consulta el remoto al fusionar y, si tu rama se quedó atrás, lo avisa en la sección de pull requests con un botón «Traer» (solo avanza la rama, nunca mezcla historias).
+- Si además tienes commits sin subir, el aviso te lleva a unirlos desde el panel de cambios. Desaparece solo en cuanto la rama está al día.
+
 ## 0.12.0
 
 - «Revisar» en cada pull request abierto: el agente de la sesión (Claude Code, Codex u OpenCode; si hay varios, eliges cuál) revisa el diff y dice si se puede fusionar. Tiene en cuenta los conflictos según GitHub y los problemas del código, cada uno con su archivo y línea, su gravedad y, si el arreglo es claro, el código que propone.
