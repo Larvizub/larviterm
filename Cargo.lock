@@ -2605,6 +2605,7 @@ dependencies = [
  "memchr",
  "objc",
  "polling",
+ "raw-window-handle",
  "rusqlite",
  "semver",
  "serde",

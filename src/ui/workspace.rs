@@ -2798,7 +2798,7 @@ impl Root {
             return;
         }
         let fonts = cx.text_system().all_font_names();
-        window.set_background_appearance(background_for(&config));
+        apply_background(&config, window);
         self.usage
             .read(cx)
             .send(Request::SetPrices(config.prices()));
@@ -3026,10 +3026,18 @@ fn is_monospace(family: &str, cx: &App) -> bool {
 pub fn background_for(config: &Config) -> gpui::WindowBackgroundAppearance {
     use gpui::WindowBackgroundAppearance::*;
     match (config.window.opacity < 1.0, config.window.blur) {
-        (true, true) => Blurred,
-        (true, false) => Transparent,
+        // En macOS desenfoca `platform::set_blur`: el efecto de GPUI apenas se nota.
+        (true, true) if cfg!(not(target_os = "macos")) => Blurred,
+        (true, _) => Transparent,
         _ => Opaque,
     }
+}
+
+/// Aplica a la ventana el fondo de la configuración: transparencia y desenfoque.
+pub fn apply_background(config: &Config, window: &mut Window) {
+    window.set_background_appearance(background_for(config));
+    #[cfg(target_os = "macos")]
+    crate::platform::set_blur(window, config.window.opacity < 1.0 && config.window.blur);
 }
 
 fn plural_agents(n: usize) -> String {

@@ -137,6 +137,48 @@ mod mac {
             .detach();
     }
 
+    /// Radio del desenfoque del fondo. Con 30 ya no se lee el texto de detrás;
+    /// con 50 solo quedan manchas de color.
+    const BLUR_RADIUS: i64 = 50;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        // API privada del servidor de ventanas: la usan Terminal, iTerm2 y Ghostty.
+        fn CGSMainConnectionID() -> *mut std::ffi::c_void;
+        fn CGSSetWindowBackgroundBlurRadius(
+            connection: *mut std::ffi::c_void,
+            window: isize,
+            radius: i64,
+        ) -> i32;
+    }
+
+    /// Desenfoca lo que hay detrás de la ventana, o deja de hacerlo.
+    ///
+    /// El `NSVisualEffectView` que pone GPUI con `WindowBackgroundAppearance::Blurred`
+    /// apenas desenfoca en las versiones recientes de macOS: el texto de las
+    /// ventanas de detrás se sigue leyendo.
+    pub fn set_blur(window: &Window, on: bool) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        // `Window` tiene también un `window_handle` propio que no es el nativo.
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+            return;
+        };
+        // SAFETY: hilo principal; la vista es la de GPUI y vive tanto como la ventana.
+        unsafe {
+            let view = appkit.ns_view.as_ptr() as Id;
+            let ns_window: Id = msg_send![view, window];
+            if ns_window.is_null() {
+                return;
+            }
+            let number: isize = msg_send![ns_window, windowNumber];
+            let radius = if on { BLUR_RADIUS } else { 0 };
+            CGSSetWindowBackgroundBlurRadius(CGSMainConnectionID(), number, radius);
+        }
+    }
+
     /// Salto único del icono en el Dock (solo si la app no está en primer plano).
     pub fn request_attention() {
         const INFORMATIONAL: u64 = 10;

@@ -38,6 +38,8 @@ walkdir = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"
+# La vista nativa de la ventana de GPUI (desenfoque del fondo).
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 polling = "3"

@@ -37,7 +37,7 @@ use config::{Config, Settings};
 use session::Session;
 use theme::Theme;
 use ui::dashboard::UsageModel;
-use ui::workspace::{Root, background_for, session_path};
+use ui::workspace::{Root, apply_background, background_for, session_path};
 
 fn main() {
     // Claude Code llama al ejecutable para su línea de estado (ver `limits`).
@@ -116,6 +116,7 @@ fn main() {
         });
         let window = cx
             .open_window(options, |window, cx| {
+                apply_background(&Settings::get(cx).config, window);
                 let root = cx.new(|cx| Root::new(session, usage, notice, window, cx));
                 let weak = root.downgrade();
                 window.on_window_should_close(cx, move |window, cx| {
