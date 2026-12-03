@@ -30,6 +30,7 @@ use crate::agents::AgentKind;
 use crate::assets::Icon;
 use crate::git::github::{Auth, Outcome};
 use crate::git::message::{self, Choice};
+use crate::git::ops::{self, PullMode};
 use crate::git::pulls::{self, Decision, Detail, Merge, Method, RepoInfo, State, Summary, Verdict};
 use crate::git::review::{self, Finding, Review, Severity};
 use crate::git::{Git, GitError};
@@ -155,6 +156,9 @@ pub struct PullsPanel {
     live: Vec<AgentKind>,
     /// El último elegido para revisar.
     last_reviewer: Option<AgentKind>,
+    /// Rama en la que se acaba de fusionar algo desde aquí: si es la tuya y se
+    /// quedó atrás, se ofrece traer lo fusionado.
+    catch_up: Option<String>,
     /// Mostrar este en cuanto llegue la lista.
     reveal: Option<u64>,
     list: ListState,
@@ -212,6 +216,7 @@ impl PullsPanel {
             reviewers: Vec::new(),
             live: Vec::new(),
             last_reviewer: None,
+            catch_up: None,
             reveal: None,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
         };
@@ -369,6 +374,7 @@ impl PullsPanel {
         self.form = None;
         self.menu = None;
         self.agent_menu = None;
+        self.catch_up = None;
         for r in self.agent_reviews.values() {
             r.stop();
         }
@@ -752,13 +758,47 @@ impl PullsPanel {
         let (number, method, oid) = (m.number, m.method, pr.head_oid.clone());
         let delete = m.delete_branch && !pr.from_fork;
         let base = pr.base.clone();
-        self.act(
+        self.act_then(
             number,
             "Fusionando…",
             format!("#{number} fusionado en «{base}»"),
-            move |git| pulls::merge(git, number, method, delete, &oid),
+            move |git| {
+                pulls::merge(git, number, method, delete, &oid)?;
+                // Para saber enseguida si tu copia de la rama se quedó atrás.
+                let _ = ops::fetch(git);
+                Ok(())
+            },
+            move |p, cx| {
+                p.catch_up = Some(base);
+                cx.notify();
+            },
             cx,
         );
+    }
+
+    /// Trae lo fusionado a tu copia de la rama, solo si avanza sin mezclar.
+    fn bring_merged(&mut self, cx: &mut Context<Self>) {
+        let Some(branch) = self.catch_up.clone() else {
+            return;
+        };
+        let panel = cx.entity().downgrade();
+        self.repo.update(cx, |r, cx| {
+            r.run(
+                "Trayendo cambios…",
+                |git| ops::pull(git, PullMode::FastForward),
+                move |r, _, cx| {
+                    r.notice(format!("«{branch}» al día con GitHub"), cx);
+                    cx.defer(move |cx| {
+                        let _ = panel.update(cx, |p, cx| {
+                            p.catch_up = None;
+                            cx.notify();
+                        });
+                    });
+                },
+                cx,
+            )
+        });
+        cx.notify();
     }
 
     fn open_composer(
@@ -1956,6 +1996,74 @@ impl PullsPanel {
         Some(base().child(text))
     }
 
+    /// Tras fusionar en la rama en la que estás, tu copia sigue sin lo fusionado
+    /// hasta traerlo: compilar o desplegar antes dejaría fuera esos cambios.
+    fn catch_up_banner(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let branch = self.catch_up.as_deref()?;
+        let repo = self.repo.read(cx);
+        let head = &repo.status.as_ref()?.head;
+        if head.branch.as_deref() != Some(branch) || head.behind == 0 || head.upstream_gone {
+            return None;
+        }
+        let idle = repo.busy.is_none();
+        let diverged = head.ahead > 0;
+        let title = format!(
+            "Tu «{branch}» va {} por detrás",
+            plural(head.behind as usize, "commit", "commits")
+        );
+        let detail = if diverged {
+            "Lo fusionado está en GitHub, pero también tienes commits sin subir: únelos desde \
+             el panel de cambios."
+        } else {
+            "Lo fusionado está en GitHub: tráelo antes de compilar o desplegar."
+        };
+        Some(
+            div()
+                .flex_none()
+                .mx(px(10.))
+                .mb(px(8.))
+                .p(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(8.))
+                .bg(alpha(theme.accent, 0.12))
+                .text_size(px(12.))
+                .child(icon(Icon::Download, 14., hex(theme.accent)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(hex(theme.muted))
+                                .child(detail),
+                        ),
+                )
+                .when(!diverged, |d| {
+                    d.child(
+                        button("pulls-bring", "Traer", Kind::Primary, idle, theme)
+                            .when(idle, |b| {
+                                b.on_click(cx.listener(|p, _, _, cx| p.bring_merged(cx)))
+                            }),
+                    )
+                })
+                .child(
+                    icon_button("pulls-bring-x", Icon::Close, "Ocultar", theme)
+                        .size(px(18.))
+                        .on_click(cx.listener(|p, _, _, cx| {
+                            p.catch_up = None;
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
     /// Fallos de una acción (en el repositorio) o de la última actualización.
     fn error_banner(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let (e, from_repo) = match (&self.repo.read(cx).error, &self.error) {
@@ -2110,6 +2218,7 @@ impl Render for PullsPanel {
                     .map(|(f, _)| div().pb(px(8.)).child(f.clone())),
             )
             .children(self.error_banner(&theme, cx))
+            .children(self.catch_up_banner(&theme, cx))
             .child(body)
             .children(self.merger_view(&theme, cx))
             .children(self.composer_view(&theme, cx))
