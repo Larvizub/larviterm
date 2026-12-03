@@ -687,24 +687,13 @@ impl ManualView {
         if self.phase == Phase::Missing {
             return;
         }
-        self.input.update(cx, |a, cx| a.set_text("", cx));
-        let images = std::mem::take(&mut self.attachments);
-        self.attach_error = None;
-        self.send_message(text, images, cx);
-    }
-
-    /// Le manda un mensaje sin tocar lo que haya en el cuadro de texto.
-    pub fn ask(&mut self, text: String, cx: &mut Context<Self>) {
-        if self.phase != Phase::Missing {
-            self.send_message(text, Vec::new(), cx);
-        }
-    }
-
-    fn send_message(&mut self, text: String, images: Vec<Attachment>, cx: &mut Context<Self>) {
         if self.agent.is_none() && self.phase == Phase::Exited {
             // Sigue la misma conversación si Claude Code la guardó.
             self.start(self.session.clone(), cx);
         }
+        self.input.update(cx, |a, cx| a.set_text("", cx));
+        let images = std::mem::take(&mut self.attachments);
+        self.attach_error = None;
         self.review = None;
         let names = images.iter().map(|a| a.name.clone()).collect();
         self.push(Item::User(text.clone(), names));

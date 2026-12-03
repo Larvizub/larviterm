@@ -3,17 +3,21 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, Focusable,
     FontWeight, Hsla, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point,
-    PromptLevel, SharedString, Subscription, Window, anchored, deferred, div, list, prelude::*, px,
+    PromptLevel, SharedString, Stateful, Subscription, Window, anchored, deferred, div, list,
+    prelude::*, px,
 };
 
-use super::components::{Ellipsis, dot, icon, icon_button, tip};
+use super::components::{Ellipsis, agent_badge, dot, icon, icon_button, tip};
 use super::controls::{
-    Kind, button, field, menu_item, menu_panel, menu_separator, segment, segmented, toggle,
+    Kind, button, field, menu_item, menu_panel, menu_row, menu_separator, segment, segmented,
+    toggle,
 };
 use super::diff_view::{counts, when};
 use super::github_model::GithubModel;
@@ -22,14 +26,18 @@ use super::label::label;
 use super::pr_form::{PrForm, PrFormEvent};
 use super::repo_model::RepoModel;
 use super::text_area::{AreaEvent, TextArea};
+use crate::agents::AgentKind;
 use crate::assets::Icon;
 use crate::git::github::{Auth, Outcome};
+use crate::git::message::{self, Choice};
 use crate::git::pulls::{self, Decision, Detail, Merge, Method, RepoInfo, State, Summary, Verdict};
+use crate::git::review::{self, Finding, Review, Severity};
 use crate::git::{Git, GitError};
 use crate::theme::{ActiveTheme, Theme, alpha, hex};
 
-const REVIEW_HINT: &str =
-    "Pide al agente de la sesión que lo revise y diga si se puede fusionar sin conflictos";
+mod agent_review;
+
+use agent_review::{AgentReview, review_chip};
 
 /// Una lista más vieja que esto se vuelve a pedir al mostrarla.
 const STALE: Duration = Duration::from_secs(30);
@@ -45,11 +53,6 @@ pub enum PullsEvent {
     OpenDiff {
         number: u64,
         title: SharedString,
-    },
-    /// Pedirle al agente de la sesión que revise uno.
-    AskReview {
-        number: u64,
-        prompt: String,
     },
 }
 
@@ -74,6 +77,8 @@ struct Composer {
     number: u64,
     reply: Reply,
     text: Entity<TextArea>,
+    /// Lleva las sugerencias de la revisión del agente, cada una en su línea.
+    suggestions: bool,
     _subscription: Subscription,
 }
 
@@ -141,6 +146,15 @@ pub struct PullsPanel {
     merger: Option<Merger>,
     form: Option<(Entity<PrForm>, Subscription)>,
     menu: Option<Menu>,
+    /// Elegir con qué agente revisar uno.
+    agent_menu: Option<Menu>,
+    agent_reviews: HashMap<u64, AgentReview>,
+    /// Agentes instalados que pueden revisar aislados.
+    reviewers: Vec<AgentKind>,
+    /// Agentes abiertos en la sesión, con el del panel activo primero.
+    live: Vec<AgentKind>,
+    /// El último elegido para revisar.
+    last_reviewer: Option<AgentKind>,
     /// Mostrar este en cuanto llegue la lista.
     reveal: Option<u64>,
     list: ListState,
@@ -169,7 +183,7 @@ impl PullsPanel {
         .detach();
         cx.observe(&repo, |p, _, cx| p.sync(cx)).detach();
         cx.observe(&github, |p, _, cx| p.sync(cx)).detach();
-        Self {
+        let panel = Self {
             repo,
             github,
             search,
@@ -193,9 +207,45 @@ impl PullsPanel {
             merger: None,
             form: None,
             menu: None,
+            agent_menu: None,
+            agent_reviews: HashMap::new(),
+            reviewers: Vec::new(),
+            live: Vec::new(),
+            last_reviewer: None,
             reveal: None,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
+        };
+        panel.find_reviewers(cx);
+        panel
+    }
+
+    /// Busca los agentes instalados sin hacer esperar a la interfaz.
+    fn find_reviewers(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async { message::available() })
+                .await;
+            let _ = this.update(cx, |p, cx| {
+                if p.reviewers != found {
+                    p.reviewers = found;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_live_agents(&mut self, live: Vec<AgentKind>, cx: &mut Context<Self>) {
+        if self.live != live {
+            self.live = live;
+            cx.notify();
         }
+    }
+
+    /// El agente de la sesión; si hay varios, el último elegido o se pregunta.
+    fn reviewer(&self) -> Choice {
+        message::choose(&self.live, &self.reviewers, self.last_reviewer)
     }
 
     // --- Estado ---------------------------------------------------------------------
@@ -318,6 +368,11 @@ impl PullsPanel {
         self.merger = None;
         self.form = None;
         self.menu = None;
+        self.agent_menu = None;
+        for r in self.agent_reviews.values() {
+            r.stop();
+        }
+        self.agent_reviews.clear();
         self.rebuild(cx);
         if self.active && self.key.is_some() {
             self.load(self.filter == Filter::Closed, cx);
@@ -558,6 +613,19 @@ impl PullsPanel {
         op: impl FnOnce(&Git) -> crate::git::Result<()> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.act_then(number, busy, done, op, |_, _| {}, cx);
+    }
+
+    /// Como `act`, con algo más que hacer si sale bien.
+    fn act_then(
+        &mut self,
+        number: u64,
+        busy: &'static str,
+        done: String,
+        op: impl FnOnce(&Git) -> crate::git::Result<()> + Send + 'static,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.menu = None;
         let panel = cx.entity().downgrade();
         self.repo.update(cx, |r, cx| {
@@ -569,7 +637,10 @@ impl PullsPanel {
                     r.refresh_pull_request(cx);
                     // El repositorio aún se está actualizando y el panel lo lee.
                     cx.defer(move |cx| {
-                        let _ = panel.update(cx, |p, cx| p.after_action(number, cx));
+                        let _ = panel.update(cx, |p, cx| {
+                            p.after_action(number, cx);
+                            then(p, cx);
+                        });
                     });
                 },
                 cx,
@@ -713,6 +784,7 @@ impl PullsPanel {
             number,
             reply,
             text,
+            suggestions: false,
             _subscription: subscription,
         });
         cx.notify();
@@ -739,6 +811,38 @@ impl PullsPanel {
             Reply::Approve => ("Aprobando…", format!("#{number} aprobado")),
             Reply::RequestChanges => ("Pidiendo cambios…", format!("Cambios pedidos en #{number}")),
         };
+        if c.suggestions
+            && let Some(AgentReview::Done {
+                review, left_out, ..
+            }) = self.agent_reviews.get(&number)
+        {
+            let oid = review.head_oid.clone();
+            let findings: Vec<_> = (review.findings.iter().enumerate())
+                .filter(|(i, _)| !left_out.contains(i))
+                .map(|(_, f)| f.clone())
+                .collect();
+            let event = match reply {
+                Reply::Comment => review::Event::Comment,
+                Reply::Approve => review::Event::Approve,
+                Reply::RequestChanges => review::Event::RequestChanges,
+            };
+            self.act_then(
+                number,
+                busy,
+                done,
+                move |git| review::publish(git, number, &oid, event, &body, &findings),
+                move |p, cx| {
+                    if let Some(AgentReview::Done { published, .. }) =
+                        p.agent_reviews.get_mut(&number)
+                    {
+                        *published = true;
+                    }
+                    cx.notify();
+                },
+                cx,
+            );
+            return;
+        }
         self.act(
             number,
             busy,
@@ -802,22 +906,6 @@ impl PullsPanel {
         self.menu = None;
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         cx.emit(PullsEvent::Notice(notice.into()));
-        cx.notify();
-    }
-
-    /// El agente de la sesión lo revisa y dice si se puede fusionar.
-    fn ask_review(&mut self, number: u64, cx: &mut Context<Self>) {
-        self.menu = None;
-        let slug = self
-            .info
-            .as_ref()
-            .map(|i| i.slug.clone())
-            .or_else(|| self.key.as_ref().map(|k| k.slug.clone()));
-        let (Some(pr), Some(slug)) = (self.summary(number), slug) else {
-            return;
-        };
-        let prompt = review_prompt(pr, &slug);
-        cx.emit(PullsEvent::AskReview { number, prompt });
         cx.notify();
     }
 
@@ -1094,6 +1182,9 @@ impl PullsPanel {
     /// Revisión, comprobaciones, borrador y etiquetas.
     fn badges(&self, pr: &Summary, asked: bool, theme: &Theme) -> Vec<AnyElement> {
         let mut out = Vec::new();
+        if let Some(r) = self.agent_reviews.get(&pr.number) {
+            out.push(review_chip(r, pr, theme).into_any_element());
+        }
         if asked {
             out.push(chip("te piden revisión", theme.accent).into_any_element());
         }
@@ -1231,8 +1322,19 @@ impl PullsPanel {
                     .into_any_element(),
                 );
             } else if !pr.draft && can_write {
+                // Con problemas por resolver, lo principal es contestar.
+                let objections = matches!(
+                    self.agent_reviews.get(&n),
+                    Some(AgentReview::Done { review, published: false, .. })
+                        if !review.clean() && review.head_oid == pr.head_oid
+                );
+                let kind = if objections {
+                    Kind::Secondary
+                } else {
+                    Kind::Primary
+                };
                 buttons.push(
-                    button(("merge", n), "Fusionar…", Kind::Primary, idle, theme)
+                    button(("merge", n), "Fusionar…", kind, idle, theme)
                         .when(idle, |b| {
                             b.on_click(cx.listener(move |p, _, _, cx| {
                                 cx.stop_propagation();
@@ -1269,16 +1371,8 @@ impl PullsPanel {
                 .into_any_element(),
             );
         }
-        if open {
-            buttons.push(
-                button(("ask-review", n), "Revisar", Kind::Secondary, true, theme)
-                    .tooltip(|_, cx| tip(REVIEW_HINT.into(), cx))
-                    .on_click(cx.listener(move |p, _, _, cx| {
-                        cx.stop_propagation();
-                        p.ask_review(n, cx)
-                    }))
-                    .into_any_element(),
-            );
+        if open && !self.agent_reviews.contains_key(&n) {
+            buttons.extend(self.review_buttons(n, theme, cx));
         }
         if open && !busy_here {
             let (text, reply) = if mine {
@@ -1349,6 +1443,7 @@ impl PullsPanel {
                     .filter(|_| open)
                     .map(|d| merge_line(d.merge, &pr.base, theme)),
             )
+            .children(self.review_card(pr, theme, cx))
             .children(self.reviews(pr, detail, theme))
             .children(detail.and_then(|d| self.checks(n, d, theme, cx)))
             .when(self.fetching.contains(&n) && detail.is_none(), |d| {
@@ -1596,6 +1691,9 @@ impl PullsPanel {
                     &pr.title,
                     theme,
                 ))
+                .when(c.suggestions, |d| {
+                    d.children(self.composer_note(c.number, theme))
+                })
                 // En los tuyos GitHub no deja aprobar ni pedir cambios.
                 .when(!mine, |d| {
                     d.child(
@@ -1685,10 +1783,7 @@ impl PullsPanel {
         if open {
             panel = panel
                 .child(menu_separator(theme))
-                .child(
-                    menu_item("m-review", "Revisar con el agente", true, theme)
-                        .on_click(cx.listener(move |p, _, _, cx| p.ask_review(n, cx))),
-                )
+                .children(self.review_menu_item(n, menu.position, theme, cx))
                 .child(
                     menu_item(
                         "m-reply",
@@ -2020,6 +2115,7 @@ impl Render for PullsPanel {
             .children(self.composer_view(&theme, cx))
             .children(self.account_bar(&theme, cx))
             .children(self.render_menu(&theme, cx))
+            .children(self.render_agent_menu(&theme, cx))
     }
 }
 
@@ -2136,28 +2232,6 @@ fn merge_line(merge: Merge, base: &str, theme: &Theme) -> Div {
         .child(div().ellipsis().child(label(text)))
 }
 
-/// Lo que se le pide al agente. En una sola línea: hay agentes que envían
-/// cada línea como un mensaje.
-fn review_prompt(pr: &Summary, slug: &str) -> String {
-    let n = pr.number;
-    let base = &pr.base;
-    let head = if pr.from_fork {
-        format!("{}:{}", pr.author, pr.head)
-    } else {
-        pr.head.clone()
-    };
-    let title = pr.title.split_whitespace().collect::<Vec<_>>().join(" ");
-    format!(
-        "Revisa el pull request #{n} de {slug}: «{title}», de {head} a {base}. \
-         Lee su descripción y sus cambios (gh pr view {n}, gh pr diff {n}) y busca errores o \
-         riesgos. Comprueba si se puede fusionar en {base} sin conflictos (gh pr view {n} \
-         --json mergeable,mergeStateStatus, o prueba la fusión con git merge-tree sin tocar \
-         la copia de trabajo) y cómo van sus comprobaciones (gh pr checks {n}). Termina con \
-         un veredicto claro: si está listo para fusionar o qué hay que resolver antes. No lo \
-         fusiones, no cambies de rama ni modifiques archivos: solo revisa e informa."
-    )
-}
-
 fn placeholder(reply: Reply) -> &'static str {
     match reply {
         Reply::Comment => "Comentario",
@@ -2243,40 +2317,6 @@ mod tests {
         let e = excerpt(&long.join("\n"));
         assert!(e.starts_with("línea 1\n") && e.ends_with("línea 10\n…"));
         assert!(excerpt(&"x".repeat(900)).ends_with('…'));
-    }
-
-    #[test]
-    fn review_prompt_names_the_pull_request_in_one_line() {
-        let pr = Summary {
-            number: 42,
-            title: "Arregla\nel  login".into(),
-            url: "https://github.com/yo/app/pull/42".into(),
-            state: State::Open,
-            draft: false,
-            author: "ana".into(),
-            head: "fix-login".into(),
-            head_oid: "abc".into(),
-            base: "main".into(),
-            from_fork: true,
-            created: 0,
-            updated: 0,
-            decision: Decision::None,
-            checks: Default::default(),
-            labels: Vec::new(),
-            additions: 1,
-            deletions: 1,
-            files: 1,
-            requested: Vec::new(),
-        };
-        let p = review_prompt(&pr, "yo/app");
-        assert!(!p.contains('\n'), "{p}");
-        assert!(
-            p.starts_with(
-                "Revisa el pull request #42 de yo/app: «Arregla el login», de ana:fix-login a main."
-            ),
-            "{p}"
-        );
-        assert!(p.contains("gh pr diff 42") && p.contains("fusionar en main sin conflictos"));
     }
 
     #[test]

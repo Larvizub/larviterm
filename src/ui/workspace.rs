@@ -2292,6 +2292,8 @@ impl Root {
         let dir = self.current_folder(cx);
         self.repo.update(cx, |r, cx| r.set_dir(dir, cx));
         let agents = self.agents_here(cx);
+        self.pulls
+            .update(cx, |p, cx| p.set_live_agents(agents.clone(), cx));
         self.changes
             .update(cx, |c, cx| c.set_live_agents(agents, cx));
     }
@@ -2419,142 +2421,6 @@ impl Root {
                 window,
                 cx,
             ),
-            PullsEvent::AskReview { number, prompt } => {
-                self.ask_review(*number, prompt.clone(), window, cx)
-            }
-        }
-    }
-
-    /// Le pide al agente de la sesión que revise un pull request. Si no hay
-    /// ninguno en el repositorio, abre uno al lado que empieza por ahí.
-    fn ask_review(
-        &mut self,
-        number: u64,
-        prompt: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let agents = self.repo_agents(cx);
-        // Lo que se escriba a uno que pide permiso contestaría a su pregunta.
-        let free = agents
-            .iter()
-            .find(|a| a.2 != AgentState::NeedsInput)
-            .copied();
-        if let Some((id, kind, _)) = free {
-            if let Some(view) = self.pane(id).cloned() {
-                view.update(cx, |v, cx| v.submit_text(&prompt, cx));
-            } else if let Some(manual) = self.manual(id).cloned() {
-                manual.update(cx, |m, cx| m.ask(prompt, cx));
-            }
-            self.reveal(id, window, cx);
-            self.show_toast(format!("{} revisará #{number}", kind.label()), cx);
-        } else if let Some(&(id, kind, _)) = agents.first() {
-            self.reveal(id, window, cx);
-            self.show_toast(
-                format!(
-                    "{} espera tu respuesta: contéstale y vuelve a pedirle que revise #{number}",
-                    kind.label()
-                ),
-                cx,
-            );
-        } else {
-            self.launch_reviewer(number, &prompt, window, cx);
-        }
-    }
-
-    /// Agentes que trabajan en el repositorio del panel de pull requests, del
-    /// más cercano al panel activo al más lejano: el activo, los de su pestaña,
-    /// los de su espacio y los demás. A igual distancia, primero los que esperan.
-    fn repo_agents(&self, cx: &App) -> Vec<(PaneId, AgentKind, AgentState)> {
-        let Some(root) = self
-            .repo
-            .read(cx)
-            .git
-            .as_ref()
-            .map(|g| g.root().to_path_buf())
-        else {
-            return Vec::new();
-        };
-        if self.workspaces.is_empty() {
-            return Vec::new();
-        }
-        let active = self.active_pane();
-        let tab = self.workspace().tab().root.panes();
-        let space = self.workspace().panes();
-        let mut found = Vec::new();
-        for id in self.workspaces.iter().flat_map(|w| w.panes()) {
-            let (kind, state, cwd) = if let Some(view) = self.pane(id) {
-                let Some(a) = &view.read(cx).process.agent else {
-                    continue;
-                };
-                (a.kind, a.state, a.cwd.clone())
-            } else if let Some(manual) = self.manual(id) {
-                let m = manual.read(cx);
-                let Some(state) = m.state() else { continue };
-                (AgentKind::Claude, state, Some(m.cwd().to_path_buf()))
-            } else {
-                continue;
-            };
-            let inside = match &cwd {
-                Some(cwd) => cwd.starts_with(&root),
-                None => id == active,
-            };
-            if !inside {
-                continue;
-            }
-            let distance = if id == active {
-                0
-            } else if tab.contains(&id) {
-                1
-            } else if space.contains(&id) {
-                2
-            } else {
-                3
-            };
-            found.push((distance, state != AgentState::Idle, id, kind, state));
-        }
-        found.sort_by_key(|a| (a.0, a.1));
-        found
-            .into_iter()
-            .map(|(_, _, id, kind, state)| (id, kind, state))
-            .collect()
-    }
-
-    /// Abre junto al panel activo, en la raíz del repositorio, el primer agente
-    /// instalado que acepte una petición al arrancar.
-    fn launch_reviewer(
-        &mut self,
-        number: u64,
-        prompt: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let shell = Settings::get(cx).config.terminal.shell.clone();
-        let quoted = crate::terminal::shell::quote(Some(&shell), prompt);
-        let found = self
-            .installed_agents
-            .iter()
-            .find_map(|k| Some((*k, k.command_with_prompt(&quoted)?)));
-        let Some((kind, command)) = found else {
-            self.show_toast(
-                format!("Abre un agente en este repositorio para que revise #{number}"),
-                cx,
-            );
-            return;
-        };
-        let root = self
-            .repo
-            .read(cx)
-            .git
-            .as_ref()
-            .map(|g| g.root().to_path_buf());
-        let target = self.active_pane();
-        if let Some(id) = self.split_in(target, Axis::Horizontal, root, window, cx) {
-            self.run_in(id, command, cx);
-            self.show_toast(
-                format!("{} se abre para revisar #{number}", kind.label()),
-                cx,
-            );
         }
     }
 

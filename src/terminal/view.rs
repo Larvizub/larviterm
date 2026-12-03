@@ -32,9 +32,6 @@ use crate::usage::SessionUsage;
 const BLINK: Duration = Duration::from_millis(530);
 const MAX_MATCHES: usize = 1_000;
 const READY_TIMEOUT: Duration = Duration::from_millis(1_500);
-/// Entre pegar un mensaje y pulsar ↩: algunos agentes toman un ↩ que llega
-/// junto con lo pegado como un salto de línea más.
-const SUBMIT_DELAY: Duration = Duration::from_millis(300);
 const FAILED_START: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
@@ -417,17 +414,6 @@ impl TerminalView {
             text.replace("\r\n", "\r").replace('\n', "\r")
         };
         self.send(bytes.into_bytes(), cx);
-    }
-
-    /// Escribe un mensaje en el programa del panel (un agente), como si se
-    /// pegara, y lo envía.
-    pub fn submit_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.paste_text(text, cx);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SUBMIT_DELAY).await;
-            let _ = this.update(cx, |v, cx| v.send(b"\r".to_vec(), cx));
-        })
-        .detach();
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {

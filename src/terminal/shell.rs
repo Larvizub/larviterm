@@ -121,36 +121,6 @@ pub fn launch(configured: Option<&str>, shell_dir: Option<&Path>) -> Launch {
     Launch { program, args, env }
 }
 
-/// Cita un texto como un solo argumento para el shell con el que se abren
-/// los paneles.
-pub fn quote(configured: Option<&str>, text: &str) -> String {
-    let program = configured
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(default_shell);
-    quote_for(&shell_name(&program).to_ascii_lowercase(), text)
-}
-
-fn quote_for(shell: &str, text: &str) -> String {
-    match shell {
-        // PowerShell también cierra las comillas simples con las tipográficas.
-        "pwsh" | "powershell" => {
-            let mut out = String::from("'");
-            for c in text.chars() {
-                if matches!(c, '\'' | '‘' | '’' | '‚' | '‛') {
-                    out.push(c);
-                }
-                out.push(c);
-            }
-            out.push('\'');
-            out
-        }
-        // cmd no tiene cómo escapar unas comillas dobles dentro de otras.
-        "cmd" => format!("\"{}\"", text.replace('"', "'")),
-        _ => format!("'{}'", text.replace('\'', r"'\''")),
-    }
-}
-
 /// `zsh`, `pwsh`… sin carpeta ni `.exe`.
 fn shell_name(program: &str) -> String {
     let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
@@ -231,23 +201,5 @@ mod tests {
         let bare = launch(Some("powershell.EXE"), None);
         assert_eq!(bare.args, vec!["-NoLogo"]);
         assert_eq!(shell_name("/bin/zsh"), "zsh");
-    }
-
-    #[test]
-    fn quotes_one_argument_per_shell() {
-        let text = "Revisa #3 («it's», 100 %) $HOME `x` \"y\" ’z’";
-        assert_eq!(
-            quote(Some("/bin/zsh"), text),
-            r#"'Revisa #3 («it'\''s», 100 %) $HOME `x` "y" ’z’'"#
-        );
-        assert_eq!(quote_for("fish", "a'b"), r"'a'\''b'");
-        assert_eq!(
-            quote(Some(r"C:\Program Files\PowerShell\7\pwsh.exe"), text),
-            r#"'Revisa #3 («it''s», 100 %) $HOME `x` "y" ’’z’’'"#
-        );
-        assert_eq!(
-            quote(Some("C:/Windows/System32/CMD.EXE"), text),
-            r#""Revisa #3 («it's», 100 %) $HOME `x` 'y' ’z’""#
-        );
     }
 }
