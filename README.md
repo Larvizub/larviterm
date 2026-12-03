@@ -9,8 +9,8 @@ De los agentes se guardan metadatos (tokens, modelo, proyecto, hora) y, si usas 
 historial de sesiones, un índice privado con el texto de tus conversaciones para
 poder buscarlas; se puede desactivar. Nada de eso sale de tu equipo. La app solo usa la
 red a través de `git` y `gh` (al subir, traer o consultar GitHub), de tu agente si
-pulsas «Redactar» o usas el Modo Manual y para buscar actualizaciones en GitHub, sin
-enviar nada tuyo (se desactiva en Configuración → Acerca de).
+pulsas «Redactar» o «Revisar» o usas el Modo Manual y para buscar actualizaciones en
+GitHub, sin enviar nada tuyo (se desactiva en Configuración → Acerca de).
 
 ## Instalar
 
@@ -214,7 +214,15 @@ descripción, los revisores, cada comprobación (con enlace) y si se puede fusio
 - **Fusionar**, con los métodos que permita el repositorio (merge, squash o rebase)
   y borrando la rama si quieres. Solo se fusiona si su último commit es el que
   estabas viendo.
-- **Revisar**: aprobar, pedir cambios o comentar (⌘↩ envía). En los tuyos, comentar.
+- **Revisar**: el agente de la sesión (Claude Code, Codex u OpenCode; la flecha
+  elige otro) revisa el diff y dice si se puede fusionar: los conflictos según
+  GitHub y cada problema con su línea, su gravedad y el arreglo que propone. Corre
+  aparte, como «Redactar», sin herramientas ni sesión. «Pedir cambios…» (o
+  «Aprobar…») abre la respuesta redactada: los problemas que marques van como
+  comentarios en sus líneas, con sugerencias que el autor aplica con un clic.
+  Nada se publica sin que lo envíes.
+- **Responder**: aprobar, pedir cambios o comentar a mano (⌘↩ envía). En los
+  tuyos, comentar.
 - **Ver cambios** abre su diff en la app (también con doble clic). «Cambiar a su
   rama» la trae y la deja activa, aunque venga de un fork.
 - Con clic derecho: marcarlo como listo o volver a borrador, cerrarlo (pide

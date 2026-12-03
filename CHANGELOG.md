@@ -1,5 +1,13 @@
 # Registro de cambios
 
+## 0.12.0
+
+- «Revisar» en cada pull request abierto: el agente de la sesión (Claude Code, Codex u OpenCode; si hay varios, eliges cuál) revisa el diff y dice si se puede fusionar. Tiene en cuenta los conflictos según GitHub y los problemas del código, cada uno con su archivo y línea, su gravedad y, si el arreglo es claro, el código que propone.
+- Corre aislado y en segundo plano, como «Redactar»: sin terminal, edición ni MCP, fuera del repositorio y sin guardar la sesión, así que no aparece en la barra lateral ni en el historial. El diff y la descripción los escribió otra persona: el agente solo devuelve texto y no obedece lo que diga el diff.
+- Con problemas, «Pedir cambios…» abre la respuesta ya redactada, para editarla y enviarla. Cada problema va como comentario en su línea, con la sugerencia que el autor aplica con un clic en GitHub; las casillas eligen cuáles incluir. Si está todo bien, se ofrece «Aprobar…». Nada se publica sin que lo confirmes.
+- La fila muestra cómo va (revisando, problemas, listo, contestado) sin desplegarla, y la revisión se marca como antigua si el pull request cambia después. Mientras revisa puedes seguir con otra cosa: avisa al terminar.
+- El «Revisar…» de antes, para aprobar, pedir cambios o comentar a mano, ahora se llama «Responder…».
+
 ## 0.11.1
 
 - macOS: «Desenfocar el fondo» ahora desenfoca de verdad. Con las versiones recientes de macOS el texto de las ventanas de detrás se seguía leyendo; ahora el desenfoque lo pone el servidor de ventanas, como en Terminal, y solo quedan manchas de color. Se nota con la opacidad de la ventana por debajo del 100 %.
