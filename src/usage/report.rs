@@ -6,6 +6,7 @@ use anyhow::Result;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 use rusqlite::params;
 
+use super::pricing::normalize_model;
 use super::store::Store;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -376,6 +377,23 @@ fn buckets(range: Range, today: NaiveDate, rows: &[(i64, String, f64, u64)]) -> 
     out
 }
 
+/// Modelos de los registros sin ningún costo conocido, de más a menos tokens:
+/// a los que el usuario puede querer ponerles precio.
+pub fn unpriced_models(store: &Store) -> Result<Vec<(String, u64)>> {
+    let mut stmt = store.conn.prepare_cached(&format!(
+        "SELECT model, SUM({TOKENS}) FROM events WHERE model<>'' AND model NOT LIKE '<%'
+         GROUP BY model HAVING COUNT(cost)=0 AND SUM({TOKENS})>0"
+    ))?;
+    let mut by: BTreeMap<String, u64> = BTreeMap::new();
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?)))? {
+        let (model, tokens) = row?;
+        *by.entry(normalize_model(&model).to_string()).or_default() += tokens;
+    }
+    let mut out: Vec<(String, u64)> = by.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(out)
+}
+
 /// Consumo de una sesión concreta, para la cabecera de su panel.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionUsage {
@@ -578,6 +596,20 @@ mod tests {
             .map(|v| v.1)
             .sum();
         assert_eq!(total, r.totals.tokens());
+    }
+
+    #[test]
+    fn models_without_price() {
+        let s = Store::in_memory();
+        add(&s, "1", "claude", "claude-opus-5-5", "/p", noon(), 100);
+        add(&s, "2", "codex", "gpt-x", "/p", noon(), 50);
+        add(&s, "3", "codex", "gpt-x-20250101", "/p", noon(), 50);
+        add(&s, "4", "opencode", "local/llama", "/p", noon(), 500);
+        add(&s, "5", "claude", "<synthetic>", "/p", noon(), 9);
+        assert_eq!(
+            unpriced_models(&s).unwrap(),
+            [("llama".to_string(), 510), ("gpt-x".to_string(), 120)]
+        );
     }
 
     #[test]

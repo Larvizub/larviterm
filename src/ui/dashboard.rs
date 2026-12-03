@@ -263,7 +263,7 @@ impl Dashboard {
         let prev = r.previous.as_ref();
         let cost_note = if t.unpriced_tokens > 0 {
             format!(
-                "Estimado a precio de API. {} tokens sin precio conocido no se incluyen.",
+                "Estimado a precio de API. {} tokens sin precio no se incluyen: añádelo en Configuración → Agentes.",
                 format_tokens(t.unpriced_tokens)
             )
         } else {
@@ -816,7 +816,7 @@ impl Render for Dashboard {
         let (report, error, enabled) = (usage.report.clone(), usage.error.clone(), usage.enabled());
         let body: AnyElement = match (report, error) {
             _ if !enabled => empty(
-                "Las estadísticas están desactivadas (agents.track_usage en config.toml).",
+                "Las estadísticas están desactivadas. Actívalas en Configuración → Agentes.",
                 &theme,
             ),
             (_, Some(e)) => empty_owned(format!("No se pudo leer el uso: {e}"), &theme),

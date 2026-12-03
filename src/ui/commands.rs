@@ -202,7 +202,7 @@ impl CommandForm {
     }
 }
 
-fn step_focus(order: &[FocusHandle], back: bool, window: &mut Window) {
+pub(super) fn step_focus(order: &[FocusHandle], back: bool, window: &mut Window) {
     let n = order.len();
     let at = order.iter().position(|f| f.is_focused(window)).unwrap_or(0);
     let next = if back { at + n - 1 } else { at + 1 } % n;
@@ -1046,7 +1046,8 @@ fn form_categories(library: &Library) -> Vec<String> {
 
 pub enum PageEvent {
     Notice(SharedString),
-    OpenPath(PathBuf),
+    /// Abrir commands.toml en el editor de la app.
+    EditFile(PathBuf),
 }
 
 enum Editing {
@@ -1400,7 +1401,7 @@ impl Render for CommandsPage {
                                 // Con algo dentro que sirva de ejemplo.
                                 let _ = p.model.update(cx, |m, _| m.library.show_all());
                             }
-                            cx.emit(PageEvent::OpenPath(file.clone()));
+                            cx.emit(PageEvent::EditFile(file.clone()));
                         })),
                     )
                     .when(hidden > 0, |d| {

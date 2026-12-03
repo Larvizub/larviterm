@@ -286,8 +286,10 @@ F11 pantalla completa y Ctrl + clic abre enlaces.
 
 ## Configuración
 
-⌘, abre la pantalla de configuración. Todo se guarda en
-`~/.config/larviterm/config.toml`, que también puedes editar a mano (los cambios
+⌘, abre la pantalla de configuración: todo se cambia desde ella, también los
+precios por modelo (Configuración → Agentes). Se guarda en
+`~/.config/larviterm/config.toml`, que también puedes editar a mano: «Editar
+config.toml» lo abre en el editor de Larviterm y se aplica al guardarlo (los cambios
 hechos desde la app conservan tus comentarios; ⇧⌘, lo recarga).
 
 Los datos viven en `~/Library/Application Support/Larviterm`: `usage.db` (índice
@@ -301,7 +303,8 @@ integración de shell.
   lo que pagas; sirve para comparar proyectos y días.
 - La tabla de Anthropic es la oficial a 2026-11-30, con caché de 5 min y 1 h, modo
   rápido, región y búsquedas web. Un modelo sin precio conocido se muestra «sin
-  precio» en lugar de inventarlo; se añade en `[pricing]`.
+  precio» en lugar de inventarlo; se añade en Configuración → Agentes, que ofrece
+  los modelos de tus registros que no lo tienen (se guarda en `[pricing]`).
 - Claude Code escribe cada respuesta en varias líneas y la copia al reanudar: se
   cuenta una sola vez por identificador de mensaje.
 - El proyecto de una sesión es la carpeta donde empezó.

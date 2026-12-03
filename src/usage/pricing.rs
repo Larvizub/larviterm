@@ -3,7 +3,8 @@
 //! Tabla de Anthropic tomada de la página oficial de precios (consultada el
 //! 2026-11-30) y contrastada con el costo que Claude Code registra por sesión.
 //! Un modelo sin precio conocido no recibe un costo inventado: queda sin costo,
-//! y la interfaz lo señala. Se pueden añadir o corregir en `config.toml`.
+//! y la interfaz lo señala. Se pueden añadir o corregir en Configuración →
+//! Agentes, que los guarda en `config.toml`.
 
 use std::collections::BTreeMap;
 
@@ -107,17 +108,11 @@ impl PriceTable {
     }
 
     fn lookup(&self, model: &str) -> Option<Price> {
-        let normalized = normalize_model(model);
         self.custom
             .get(model)
-            .or_else(|| self.custom.get(normalized))
+            .or_else(|| self.custom.get(normalize_model(model)))
             .copied()
-            .or_else(|| {
-                ANTHROPIC
-                    .iter()
-                    .find(|(id, _)| *id == normalized)
-                    .map(|(_, p)| *p)
-            })
+            .or_else(|| builtin(model))
     }
 
     pub fn cost(&self, model: &str, t: &Tokens, m: &Modifiers) -> Option<f64> {
@@ -143,6 +138,15 @@ impl PriceTable {
             + t.cache_write_1h as f64 * p.cache_write_1h;
         Some(tokens * factor / 1e6 + m.web_searches as f64 * WEB_SEARCH_USD)
     }
+}
+
+/// Precio que Larviterm ya conoce para un modelo, sin los del usuario.
+pub fn builtin(model: &str) -> Option<Price> {
+    let model = normalize_model(model);
+    ANTHROPIC
+        .iter()
+        .find(|(id, _)| *id == model)
+        .map(|(_, p)| *p)
 }
 
 /// Quita la variante de contexto (`[1m]`), el prefijo de proveedor y la fecha.

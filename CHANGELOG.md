@@ -2,6 +2,9 @@
 
 ## 0.11.0
 
+- Los precios por modelo se ponen en Configuración → Agentes: se añaden, se cambian y se quitan sin salir de la app, y se ofrecen los modelos de tus registros que aún no tienen precio. Al guardarlos se recalculan los costos.
+- «Editar config.toml» (en el menú, la paleta y Configuración → General) y «Editar el archivo» de los comandos abren el archivo en el editor de Larviterm, en lugar de la app que el sistema tenga para él, y se aplica al guardarlo.
+
 - Sección de pull requests (⌥⌘G, o su icono junto al de Cambios): los del repositorio del panel activo, filtrados en abiertos, los que te piden revisar, los tuyos y cerrados, con búsqueda por título, autor, rama o número. Cada uno muestra su estado, revisión, comprobaciones y etiquetas; desplegado, su descripción, revisores, cada comprobación con su enlace y si se puede fusionar.
 - Desde ahí se fusiona (merge, squash o rebase, según permita el repositorio, y borrando la rama si quieres; solo si su último commit es el que estabas viendo), se aprueba, se piden cambios o se comenta, se cambia a su rama, se marca como listo o vuelve a borrador, y se cierra o reabre. «Ver cambios» abre su diff dentro de la app.
 - El pull request de la rama, en el panel de cambios, ahora lleva a esa sección en lugar de abrir el navegador. Los pull requests nuevos se crean desde las dos.
@@ -22,7 +25,7 @@
 - Detección de agentes en Windows, también de los instalados con npm, y aviso en la barra de tareas cuando uno te necesita.
 - Las ayudas y la lista de atajos muestran las teclas de cada sistema.
 - Kimi Code se reconoce como agente: aparece en la barra lateral con su estado, como los demás.
-- Kimi Code también cuenta en las estadísticas (⌘U) —tokens, modelos, proyectos, herramientas y el consumo del panel donde corre— y sus sesiones salen en el historial (⇧⌘H) para buscarlas y reanudarlas con `kimi --session`. En Configuración → Agentes figura con «detección y consumo». Sus modelos no tienen precio conocido: se puede añadir en `config.toml`.
+- Kimi Code también cuenta en las estadísticas (⌘U) —tokens, modelos, proyectos, herramientas y el consumo del panel donde corre— y sus sesiones salen en el historial (⇧⌘H) para buscarlas y reanudarlas con `kimi --session`. En Configuración → Agentes figura con «detección y consumo». Sus modelos no tienen precio conocido: se puede añadir en Configuración → Agentes.
 
 ## 0.10.0
 

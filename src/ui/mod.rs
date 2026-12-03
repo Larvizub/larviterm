@@ -16,6 +16,7 @@ pub mod limits;
 pub mod manual;
 pub mod palette;
 pub mod pr_form;
+pub mod prices;
 pub mod projects;
 pub mod pulls;
 pub mod repo_model;

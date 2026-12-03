@@ -665,21 +665,27 @@ impl Root {
     ) {
         let view = cx.new(|cx| EditorView::new(path, preview, window, cx));
         let subscription =
-            cx.subscribe_in(&view, window, move |root, _, event, _, cx| match event {
-                EditorEvent::Focused => root.on_pane_focused(id, cx),
-                EditorEvent::Changed => {
-                    root.sync_files(cx);
-                    root.changed(cx);
-                }
-                EditorEvent::Saved => {
-                    root.files.update(cx, |f, cx| f.refresh(true, cx));
-                    if root.side == Some(Side::Changes) {
-                        root.repo.update(cx, |r, cx| r.refresh(cx));
+            cx.subscribe_in(
+                &view,
+                window,
+                move |root, view, event, window, cx| match event {
+                    EditorEvent::Focused => root.on_pane_focused(id, cx),
+                    EditorEvent::Changed => {
+                        root.sync_files(cx);
+                        root.changed(cx);
                     }
-                }
-                EditorEvent::Notice(text) => root.show_toast(text.clone(), cx),
-                EditorEvent::OpenExternal(path) => cx.open_with_system(path),
-            });
+                    EditorEvent::Saved => {
+                        root.files.update(cx, |f, cx| f.refresh(true, cx));
+                        if root.side == Some(Side::Changes) {
+                            root.repo.update(cx, |r, cx| r.refresh(cx));
+                        }
+                        let path = view.read(cx).path().to_path_buf();
+                        root.apply_saved(&path, window, cx);
+                    }
+                    EditorEvent::Notice(text) => root.show_toast(text.clone(), cx),
+                    EditorEvent::OpenExternal(path) => cx.open_with_system(path),
+                },
+            );
         self.editors.insert(
             id,
             EditorEntry {
@@ -2189,7 +2195,8 @@ impl Root {
                 SettingsEvent::Close => root.close_overlay(window, cx),
                 SettingsEvent::Changed => root.reload_config(false, window, cx),
                 SettingsEvent::PickFont => root.pick_font(window, cx),
-                SettingsEvent::OpenPath(path) => cx.open_with_system(path),
+                SettingsEvent::EditFile(path) => root.edit_settings_file(path.clone(), window, cx),
+                SettingsEvent::RevealFolder(path) => cx.open_with_system(path),
                 SettingsEvent::Notice(text) => root.show_toast(text.clone(), cx),
                 SettingsEvent::RestartToUpdate => root.quit(true, window, cx),
                 SettingsEvent::Suggest(command) => {
@@ -2546,6 +2553,29 @@ impl Root {
         self.insert_tab(id, window, cx);
     }
 
+    /// Abre config.toml o commands.toml en el editor de Larviterm, por encima
+    /// de la configuración si estaba abierta. Se aplican al guardarlos.
+    fn edit_settings_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_overlay(window, cx);
+        self.open_file(&path, OpenHow::Pinned, window, cx);
+    }
+
+    /// Aplica la configuración o los comandos guardados desde el editor.
+    fn apply_saved(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if path == Config::path() {
+            self.reload_config(true, window, cx);
+        } else if path == crate::commands::path() {
+            let notice = self.commands.update(cx, |m, cx| {
+                cx.notify();
+                m.library.reload()
+            });
+            self.show_toast(
+                notice.unwrap_or_else(|| "Comandos guardados aplicados".into()),
+                cx,
+            );
+        }
+    }
+
     /// ⌘S con el editor activo, aunque el teclado esté en otro panel lateral.
     fn save_active(&mut self, cx: &mut Context<Self>) {
         if let Some(e) = self.editor(self.active_pane()).cloned() {
@@ -2862,7 +2892,7 @@ impl Root {
         on!(el,
             Quit => |r, w, cx| r.request_quit(w, cx);
             OpenConfig => |r, w, cx| match Config::ensure_file() {
-                Ok(path) => cx.open_with_system(&path),
+                Ok(path) => r.edit_settings_file(path, w, cx),
                 Err(e) => r.show_toast(format!("No se pudo crear la configuración: {e}"), cx),
             };
             ReloadConfig => |r, w, cx| r.reload_config(true, w, cx);

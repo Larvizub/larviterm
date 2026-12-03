@@ -12,6 +12,7 @@ use super::components::{agent_badge, icon, icon_button};
 use super::controls::{Kind, button, field, picker, segment, segmented, toggle};
 use super::github_model::{GithubModel, LoginState};
 use super::input::{InputEvent, TextInput};
+use super::prices::{PricesEvent, PricesPage};
 use super::updates::{Phase, Updater};
 use crate::agents::AgentKind;
 use crate::assets::Icon;
@@ -81,7 +82,10 @@ pub enum SettingsEvent {
     /// Se guardó algo en config.toml.
     Changed,
     PickFont,
-    OpenPath(PathBuf),
+    /// Abrir config.toml o commands.toml en el editor de la app.
+    EditFile(PathBuf),
+    /// Mostrar una carpeta en el Finder o el Explorador.
+    RevealFolder(PathBuf),
     /// Escribe un comando en el panel activo, sin ejecutarlo.
     Suggest(String),
     Notice(SharedString),
@@ -94,6 +98,7 @@ pub struct SettingsView {
     section: Section,
     github: Entity<GithubModel>,
     commands: Entity<CommandsPage>,
+    prices: Entity<PricesPage>,
     shell: Entity<TextInput>,
     name: Entity<TextInput>,
     email: Entity<TextInput>,
@@ -124,7 +129,13 @@ impl SettingsView {
         cx.observe(&updater, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&commands, |_, _, event, cx| match event {
             PageEvent::Notice(text) => cx.emit(SettingsEvent::Notice(text.clone())),
-            PageEvent::OpenPath(path) => cx.emit(SettingsEvent::OpenPath(path.clone())),
+            PageEvent::EditFile(path) => cx.emit(SettingsEvent::EditFile(path.clone())),
+        })
+        .detach();
+        let prices = cx.new(PricesPage::new);
+        cx.subscribe(&prices, |_, _, event, cx| match event {
+            PricesEvent::Changed => cx.emit(SettingsEvent::Changed),
+            PricesEvent::Notice(text) => cx.emit(SettingsEvent::Notice(text.clone())),
         })
         .detach();
         cx.observe(&github, |_, _, cx| cx.notify()).detach();
@@ -169,6 +180,7 @@ impl SettingsView {
             section,
             github,
             commands,
+            prices,
             shell,
             name,
             email,
@@ -304,10 +316,10 @@ impl SettingsView {
             ))
             .child(row(
                 "Archivo de configuración",
-                "Todo lo de esta pantalla vive en un archivo de texto que también puedes editar.",
-                button("open-config", "Abrir", Kind::Secondary, true, theme).on_click(cx.listener(
+                "Todo lo de esta pantalla se guarda en config.toml. Si prefieres el texto, se abre en el editor de Larviterm y se aplica al guardarlo.",
+                button("open-config", "Editar config.toml", Kind::Secondary, true, theme).on_click(cx.listener(
                     |v, _, _, cx| match Config::ensure_file() {
-                        Ok(path) => cx.emit(SettingsEvent::OpenPath(path)),
+                        Ok(path) => cx.emit(SettingsEvent::EditFile(path)),
                         Err(e) => {
                             v.error = Some(e.to_string().into());
                             cx.notify();
@@ -547,20 +559,9 @@ impl SettingsView {
                 self.switch("agents.index_sessions", c.agents.index_sessions, theme, cx),
                 theme,
             ))
-            .child(row(
-                "Precios por modelo",
-                "Añade en config.toml los modelos que la app no conozca.",
-                button("prices", "Editar precios", Kind::Secondary, true, theme).on_click(
-                    cx.listener(|_, _, _, cx| {
-                        if let Ok(path) = Config::ensure_file() {
-                            cx.emit(SettingsEvent::OpenPath(path));
-                        }
-                    }),
-                ),
-                theme,
-            ))
             .child(heading("Agentes reconocidos", theme))
             .children(list)
+            .child(self.prices.clone())
     }
 
     fn git(&self, c: &Config, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -1074,9 +1075,9 @@ impl SettingsView {
                     true,
                     theme,
                 )
-                .on_click(
-                    cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenPath(config::data_dir()))),
-                ),
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(SettingsEvent::RevealFolder(config::data_dir()))
+                })),
                 theme,
             ))
             .child(self.updates(theme, cx))

@@ -264,39 +264,95 @@ impl Config {
     /// Cambia un valor (`sección.clave` o `clave`) conservando el resto del
     /// archivo, comentarios incluidos.
     pub fn store(key: &str, value: impl Into<toml_edit::Value>) -> Result<(), String> {
+        let value = value.into();
+        Self::edit(|text| Self::with_value(text, key, value))
+    }
+
+    /// Pone el precio de un modelo en `[pricing."modelo"]`, o lo quita con `None`.
+    pub fn store_price(model: &str, price: Option<Price>) -> Result<(), String> {
+        Self::edit(|text| Self::with_price(text, model, price))
+    }
+
+    /// Reescribe el archivo de una vez, para no dejarlo a medias.
+    fn edit(change: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
         let path = Self::ensure_file().map_err(|e| e.to_string())?;
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let text = Self::with_value(&text, key, value.into())?;
+        let text = change(&text)?;
         let tmp = path.with_extension("toml.tmp");
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
     }
 
-    fn with_value(text: &str, key: &str, value: toml_edit::Value) -> Result<String, String> {
-        let mut doc: toml_edit::DocumentMut = text
-            .parse()
-            .map_err(|_| "config.toml tiene un error; corrígelo antes de guardar.".to_string())?;
-        let (section, name) = match key.split_once('.') {
-            Some((s, n)) => (Some(s), n),
-            None => (None, key),
-        };
-        let table = match section {
-            Some(s) => doc
-                .entry(s)
-                .or_insert_with(toml_edit::table)
-                .as_table_mut()
-                .ok_or_else(|| format!("config.toml: «{s}» debería ser una sección."))?,
-            None => doc.as_table_mut(),
-        };
+    fn document(text: &str) -> Result<toml_edit::DocumentMut, String> {
+        text.parse()
+            .map_err(|_| "config.toml tiene un error; corrígelo antes de guardar.".to_string())
+    }
+
+    fn section<'a>(
+        doc: &'a mut toml_edit::DocumentMut,
+        name: &str,
+    ) -> Result<&'a mut toml_edit::Table, String> {
+        doc.entry(name)
+            .or_insert_with(|| {
+                // Sin cabecera propia si solo contiene subtablas: `[pricing."x"]`.
+                let mut t = toml_edit::Table::new();
+                t.set_implicit(true);
+                toml_edit::Item::Table(t)
+            })
+            .as_table_mut()
+            .ok_or_else(|| format!("config.toml: «{name}» debería ser una sección."))
+    }
+
+    /// Cambia un valor conservando el comentario que lo sigue.
+    fn set(table: &mut toml_edit::Table, name: &str, value: toml_edit::Value) {
         match table.get_mut(name).and_then(|i| i.as_value_mut()) {
             Some(old) => {
-                // Conserva el comentario que sigue al valor.
                 let decor = old.decor().clone();
                 *old = value;
                 *old.decor_mut() = decor;
             }
             None => {
                 table.insert(name, toml_edit::value(value));
+            }
+        }
+    }
+
+    fn with_value(text: &str, key: &str, value: toml_edit::Value) -> Result<String, String> {
+        let mut doc = Self::document(text)?;
+        let (table, name) = match key.split_once('.') {
+            Some((s, n)) => (Self::section(&mut doc, s)?, n),
+            None => (doc.as_table_mut(), key),
+        };
+        Self::set(table, name, value);
+        let text = doc.to_string();
+        Self::parse(&text)?;
+        Ok(text)
+    }
+
+    fn with_price(text: &str, model: &str, price: Option<Price>) -> Result<String, String> {
+        let mut doc = Self::document(text)?;
+        let pricing = Self::section(&mut doc, "pricing")?;
+        match price {
+            Some(p) => {
+                let table = pricing
+                    .entry(model)
+                    .or_insert_with(toml_edit::table)
+                    .as_table_mut()
+                    .ok_or_else(|| {
+                        format!("config.toml: el precio de «{model}» debería ser una sección.")
+                    })?;
+                for (name, v) in [
+                    ("input", p.input),
+                    ("output", p.output),
+                    ("cache_read", p.cache_read),
+                    ("cache_write_5m", p.cache_write_5m),
+                    ("cache_write_1h", p.cache_write_1h),
+                ] {
+                    Self::set(table, name, v.into());
+                }
+            }
+            None => {
+                pricing.remove(model);
             }
         }
         let text = doc.to_string();
@@ -421,6 +477,35 @@ mod tests {
         assert!(Config::with_value("x = [", "theme", "a".into()).is_err());
         assert!(Config::with_value("", "theme", 3.into()).is_err());
         assert!(Config::with_value("git = 1", "git.auto_fetch", true.into()).is_err());
+    }
+
+    #[test]
+    fn storing_prices() {
+        let price = Price {
+            input: 1.0,
+            output: 5.0,
+            cache_read: 0.1,
+            cache_write_5m: 1.25,
+            cache_write_1h: 2.0,
+        };
+        let text = Config::with_price(TEMPLATE, "mi-modelo", Some(price)).unwrap();
+        assert!(text.contains("[pricing.mi-modelo]"), "{text}");
+        assert!(!text.contains("\n[pricing]\n"), "{text}");
+        assert!(text.contains("# Precios por millón"));
+        let text = Config::with_price(&text, "otro/modelo:1", Some(price)).unwrap();
+        assert!(text.contains("[pricing.\"otro/modelo:1\"]"), "{text}");
+        let cheaper = Price {
+            output: 4.5,
+            ..price
+        };
+        let text = Config::with_price(&text, "mi-modelo", Some(cheaper)).unwrap();
+        let c = Config::parse(&text).unwrap();
+        assert_eq!((c.pricing.len(), c.pricing["mi-modelo"]), (2, cheaper));
+        let text = Config::with_price(&text, "mi-modelo", None).unwrap();
+        let c = Config::parse(&text).unwrap();
+        assert_eq!(c.pricing.keys().collect::<Vec<_>>(), ["otro/modelo:1"]);
+        assert!(Config::with_price("pricing = 3", "x", Some(price)).is_err());
+        assert!(Config::with_price("x = [", "x", None).is_err());
     }
 
     #[test]
