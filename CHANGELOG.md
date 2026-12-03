@@ -1,5 +1,9 @@
 # Registro de cambios
 
+## 0.11.1
+
+- macOS: «Desenfocar el fondo» ahora desenfoca de verdad. Con las versiones recientes de macOS el texto de las ventanas de detrás se seguía leyendo; ahora el desenfoque lo pone el servidor de ventanas, como en Terminal, y solo quedan manchas de color. Se nota con la opacidad de la ventana por debajo del 100 %.
+
 ## 0.11.0
 
 - Los precios por modelo se ponen en Configuración → Agentes: se añaden, se cambian y se quitan sin salir de la app, y se ofrecen los modelos de tus registros que aún no tienen precio. Al guardarlos se recalculan los costos.
