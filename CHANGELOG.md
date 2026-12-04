@@ -1,5 +1,13 @@
 # Registro de cambios
 
+## 0.13.0
+
+- Al volver a abrir Larviterm, cada panel que tenía un agente (Claude Code, Codex, OpenCode o Kimi Code) lo relanza en su carpeta y retoma su conversación. Si no se sabe cuál era, o aún no había ningún mensaje, se abre uno nuevo. Las opciones con que lo lanzaste (modelo, permisos) no se conservan; lo que tengas en sus ajustes, sí.
+- De Claude Code se sabe la conversación exacta. De Codex, OpenCode y Kimi se deduce por su consumo en la carpeta, así que hace falta tener activado «Leer el consumo de los agentes» (Configuración → Agentes).
+- «Reiniciar y actualizar» con agentes trabajando ya no obliga a cortarlos: ofrece «Reiniciar al terminar», y Larviterm espera a que todos estén en espera para actualizarse y reiniciarse solo. Un agente que te pide permiso cuenta como trabajando. Mientras, la barra lateral lo indica, y en Configuración → Acerca de puedes dejar de esperar o reiniciar ya.
+- La espera se nota a partir de la próxima actualización: la que instala esta versión todavía la hace la anterior.
+- El panel de sesiones abre en la carpeta del panel activo: su pestaña va primero y «Todas», después. Si estás en tu carpeta personal, se ven todas.
+
 ## 0.12.3
 
 - Configuración → Acerca de ya no muestra el historial de cambios: la página queda corta y se ve completa de un vistazo, hasta «Incluir betas».
