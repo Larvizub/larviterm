@@ -242,10 +242,16 @@ impl PullsPanel {
     }
 
     pub fn set_live_agents(&mut self, live: Vec<AgentKind>, cx: &mut Context<Self>) {
-        if self.live != live {
-            self.live = live;
-            cx.notify();
+        if self.live == live {
+            return;
         }
+        self.live = live;
+        // Puede ser uno instalado después de abrir la app.
+        let unknown = |a: &AgentKind| message::WRITERS.contains(a) && !self.reviewers.contains(a);
+        if self.live.iter().any(unknown) {
+            self.find_reviewers(cx);
+        }
+        cx.notify();
     }
 
     /// El agente de la sesión; si hay varios, el último elegido o se pregunta.

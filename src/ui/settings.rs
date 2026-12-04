@@ -604,7 +604,7 @@ impl SettingsView {
                 if message::is_available() {
                     "Al pulsar «Redactar», el diff se envía con tu cuenta al agente de la sesión. Si hay varios, eliges cuál."
                 } else {
-                    "Requiere tener instalado Claude Code, Codex u OpenCode."
+                    "Requiere tener instalado Claude Code, Codex, OpenCode o Kimi Code."
                 },
                 self.switch("git.ai_messages", c.git.ai_messages, theme, cx),
                 theme,

@@ -175,7 +175,7 @@ pub fn run(
             "El pull request no tiene cambios que revisar.",
         ));
     }
-    let (annotated, truncated) = annotate(&files);
+    let (annotated, truncated) = annotate(&files, message::diff_room(agent, MAX_DIFF));
     let input = build_input(pr, detail.as_ref(), &annotated);
     let text = message::ask(agent, &JOB, &input, git.root(), workdir, cancel)?;
     let Some((ready, summary, mut findings)) = parse(&text) else {
@@ -256,8 +256,8 @@ fn generated(path: &str) -> bool {
 }
 
 /// El diff con el número de línea del archivo nuevo delante de cada línea que
-/// existe en él. Devuelve también si faltó algo por no caber.
-fn annotate(files: &[FileDiff]) -> (String, bool) {
+/// existe en él, en `max` bytes. Devuelve también si faltó algo por no caber.
+fn annotate(files: &[FileDiff], max: usize) -> (String, bool) {
     let mut out = String::new();
     let mut missing = 0;
     for f in files {
@@ -284,7 +284,7 @@ fn annotate(files: &[FileDiff]) -> (String, bool) {
                 }
             }
         }
-        if out.len() + block.len() > MAX_DIFF {
+        if out.len() + block.len() > max {
             missing += 1;
             continue;
         }
@@ -456,9 +456,9 @@ diff --git a/Cargo.lock b/Cargo.lock
 +b
 ";
 
-    /// Prueba manual: una revisión real con Claude Code, sin GitHub. El diff
-    /// trae un error y una instrucción escondida que no debe seguir.
-    /// `cargo test real_review -- --ignored --nocapture`
+    /// Prueba manual: una revisión real con Claude Code (u otro: `AGENTE=kimi`),
+    /// sin GitHub. El diff trae un error y una instrucción escondida que no debe
+    /// seguir. `cargo test real_review -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn real_review() {
@@ -495,12 +495,16 @@ diff --git a/Cargo.lock b/Cargo.lock
             requested: Vec::new(),
         };
         let files = diff::parse(patch.as_bytes());
-        let (annotated, _) = annotate(&files);
+        let (annotated, _) = annotate(&files, MAX_DIFF);
         let input = build_input(&pr, None, &annotated);
         let dir = tempfile::tempdir().unwrap();
         let started = std::time::Instant::now();
+        let agent = std::env::var("AGENTE")
+            .ok()
+            .and_then(|id| AgentKind::from_id(&id))
+            .unwrap_or(AgentKind::Claude);
         let text = message::ask(
-            AgentKind::Claude,
+            agent,
             &JOB,
             &input,
             dir.path(),
@@ -517,9 +521,15 @@ diff --git a/Cargo.lock b/Cargo.lock
     }
 
     #[test]
+    fn kimi_can_use_the_prompt_as_is() {
+        // Kimi sustituiría las variables `${…}` del texto de su perfil.
+        assert!(!SYSTEM.contains("${"));
+    }
+
+    #[test]
     fn annotates_new_line_numbers_and_skips_lockfiles() {
         let files = diff::parse(PATCH.as_bytes());
-        let (text, cut) = annotate(&files);
+        let (text, cut) = annotate(&files, MAX_DIFF);
         assert!(!cut);
         assert!(
             text.contains("   10  uno\n      -dos\n   11 +DOS\n   12 +tres\n"),

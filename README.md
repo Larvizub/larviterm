@@ -199,8 +199,9 @@ subagentes, y cada mensaje se indexa hasta 8 KB.
 - Pull requests: crear el de la rama y ver sus comprobaciones; su tarjeta lleva a la
   sección de pull requests.
 - «Redactar» propone el mensaje a partir del diff con el agente de la sesión: Claude
-  Code, Codex u OpenCode. Si hay varios abiertos eliges cuál, y se recuerda por
-  repositorio. Corre aparte, sin herramientas, así que no toca su conversación.
+  Code, Codex, OpenCode o Kimi Code. Si hay varios abiertos eliges cuál, y se
+  recuerda por repositorio. Corre aparte, sin herramientas, así que no toca su
+  conversación.
 
 Lo destructivo pide confirmación; los archivos sin seguimiento van a la papelera.
 Usa tu `git`, así que respeta tu configuración, tus hooks y tus claves SSH.
@@ -215,10 +216,10 @@ descripción, los revisores, cada comprobación (con enlace) y si se puede fusio
   y borrando la rama si quieres. Solo se fusiona si su último commit es el que
   estabas viendo. Si estás en la rama destino y tu copia se queda atrás, un aviso
   ofrece traer lo fusionado antes de compilar o desplegar.
-- **Revisar**: el agente de la sesión (Claude Code, Codex u OpenCode; la flecha
-  elige otro) revisa el diff y dice si se puede fusionar: los conflictos según
-  GitHub y cada problema con su línea, su gravedad y el arreglo que propone. Corre
-  aparte, como «Redactar», sin herramientas ni sesión. «Pedir cambios…» (o
+- **Revisar**: el agente de la sesión (Claude Code, Codex, OpenCode o Kimi Code;
+  la flecha elige otro) revisa el diff y dice si se puede fusionar: los conflictos
+  según GitHub y cada problema con su línea, su gravedad y el arreglo que propone.
+  Corre aparte, como «Redactar», sin herramientas ni sesión. «Pedir cambios…» (o
   «Aprobar…») abre la respuesta redactada: los problemas que marques van como
   comentarios en sus líneas, con sugerencias que el autor aplica con un clic.
   Nada se publica sin que lo envíes.
