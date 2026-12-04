@@ -6,8 +6,8 @@ use gpui::{
 };
 
 use super::components::{
-    Ellipsis, agent_badge, dot, format_bytes, format_span, format_tokens, icon, icon_button,
-    short_path, state_color, state_label, tip,
+    Ellipsis, agent_badge, dot, format_bytes, format_cost, format_span, format_tokens, icon,
+    icon_button, short_path, state_color, state_label, tip,
 };
 use super::controls::{menu_panel, menu_row, menu_separator};
 use super::dashboard::sparkline;
@@ -487,7 +487,17 @@ impl Root {
         lines.join("\n")
     }
 
-    /// Tarjeta inferior: cuánto se ha usado del plan y cuándo se reinicia.
+    /// El agente del panel activo, con el consumo de su conversación.
+    fn focused_agent(&self, cx: &gpui::App) -> Option<(LiveAgent, Option<SessionUsage>)> {
+        if self.workspaces.is_empty() {
+            return None;
+        }
+        let view = self.pane(self.active_pane())?.read(cx);
+        Some((view.process.agent.clone()?, view.usage.clone()))
+    }
+
+    /// Tarjeta inferior. Con un agente en el panel activo, lo suyo: el uso del
+    /// plan si lo publica, su conversación y lo de hoy. Sin él, lo de todos.
     fn render_usage(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let usage = self.usage.read(cx);
         let report = usage.report.clone();
@@ -495,20 +505,38 @@ impl Root {
         let tracking = usage.enabled();
         let open = self.stats_open();
         let now = now_ms();
-        let plans: Vec<(AgentKind, Limits)> = [AgentKind::Claude, AgentKind::Codex]
-            .into_iter()
-            .filter_map(|k| Some((k, self.limits.of(k)?)))
-            .collect();
+        let focus = self.focused_agent(cx);
+        let kind = focus.as_ref().map(|(a, _)| a.kind);
+        let conversation = focus.and_then(|(_, u)| u);
+        let plans: Vec<(AgentKind, Limits)> = match kind {
+            Some(k) => self.limits.of(k).map(|l| vec![(k, l)]).unwrap_or_default(),
+            None => [AgentKind::Claude, AgentKind::Codex]
+                .into_iter()
+                .filter_map(|k| Some((k, self.limits.of(k)?)))
+                .collect(),
+        };
         let several = plans.len() > 1;
         // Hay un Claude abierto que todavía no ha publicado nada.
         let waiting = plans.is_empty()
             && Settings::get(cx).config.agents.plan_limits
-            && self.live_agents(cx).into_iter().any(|id| {
-                self.pane(id).is_some_and(|v| {
-                    let agent = &v.read(cx).process.agent;
-                    agent.as_ref().is_some_and(|a| a.kind == AgentKind::Claude)
-                })
-            });
+            && match kind {
+                Some(k) => k == AgentKind::Claude,
+                None => self.live_agents(cx).into_iter().any(|id| {
+                    self.pane(id).is_some_and(|v| {
+                        let agent = &v.read(cx).process.agent;
+                        agent.as_ref().is_some_and(|a| a.kind == AgentKind::Claude)
+                    })
+                }),
+            };
+        // De los agentes que no sabemos leer no hay nada que contar.
+        let readable = kind.is_none_or(AgentKind::has_usage);
+        let today: Option<(u64, [u64; 24])> = report.as_ref().map(|r| match kind {
+            Some(k) => r
+                .today_by_agent
+                .get(k.id())
+                .map_or((0, [0; 24]), |t| (t.tokens, t.hours)),
+            None => (r.today_tokens, r.today_hours),
+        });
 
         let gauge = |title: String, w: &LimitWindow, note: String| {
             let used = w.used_now(now);
@@ -545,6 +573,70 @@ impl Root {
         };
         let small =
             |text: String, color: u32| div().text_size(px(11.)).text_color(hex(color)).child(text);
+        let line = |text: String, color: u32| {
+            div()
+                .ellipsis()
+                .text_size(px(11.))
+                .text_color(hex(color))
+                .child(label(text))
+        };
+        let big = |value: String, caption: &str| {
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hex(theme.text))
+                        .child(value),
+                )
+                .child(small(caption.into(), theme.muted))
+        };
+        let body: Vec<AnyElement> = match (progress, today) {
+            (Some(p), _) => vec![
+                small(
+                    format!("Indexando registros… {:.0}%", p * 100.0),
+                    theme.muted,
+                )
+                .into_any_element(),
+            ],
+            _ if !readable => vec![
+                small(
+                    format!(
+                        "Larviterm no sabe leer el consumo de {}.",
+                        kind.map_or("este agente", AgentKind::label)
+                    ),
+                    theme.faint,
+                )
+                .into_any_element(),
+            ],
+            (None, Some((tokens, _))) => {
+                let today = format!("{} tokens hoy", format_tokens(tokens));
+                match (&conversation, plans.is_empty()) {
+                    (Some(u), true) => vec![
+                        big(format_tokens(u.tokens), "tokens en esta sesión").into_any_element(),
+                        line(conversation_note(u), theme.muted).into_any_element(),
+                        line(today, theme.muted).into_any_element(),
+                    ],
+                    (Some(u), false) => vec![
+                        line(conversation_line(u), theme.muted).into_any_element(),
+                        line(today, theme.muted).into_any_element(),
+                    ],
+                    (None, true) => {
+                        vec![big(format_tokens(tokens), "tokens hoy").into_any_element()]
+                    }
+                    (None, false) => vec![line(today, theme.muted).into_any_element()],
+                }
+            }
+            (None, None) if tracking => {
+                vec![small("Leyendo registros…".into(), theme.muted).into_any_element()]
+            }
+            (None, None) => {
+                vec![small("Estadísticas desactivadas".into(), theme.muted).into_any_element()]
+            }
+        };
 
         div()
             .id("usage-card")
@@ -577,8 +669,8 @@ impl Root {
                     .justify_between()
                     .text_size(px(11.))
                     .text_color(hex(theme.muted))
-                    .child(match plans.as_slice() {
-                        [(kind, _)] => format!("Uso de {}", kind.label()),
+                    .child(match (kind, plans.as_slice()) {
+                        (Some(k), _) | (None, &[(k, _)]) => format!("Uso de {}", k.label()),
                         _ => "Uso de agentes".into(),
                     })
                     .child(icon(Icon::Chart, 13., hex(theme.muted))),
@@ -614,31 +706,12 @@ impl Root {
                     theme.faint,
                 ))
             })
-            .child(match (&report, progress) {
-                (_, Some(p)) => small(
-                    format!("Indexando registros… {:.0}%", p * 100.0),
-                    theme.muted,
-                ),
-                (Some(r), None) if plans.is_empty() => div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(hex(theme.text))
-                            .child(format_tokens(r.today_tokens)),
-                    )
-                    .child(small("tokens hoy".into(), theme.muted)),
-                (Some(r), None) => small(
-                    format!("{} tokens hoy", format_tokens(r.today_tokens)),
-                    theme.muted,
-                ),
-                (None, None) if tracking => small("Leyendo registros…".into(), theme.muted),
-                (None, None) => small("Estadísticas desactivadas".into(), theme.muted),
-            })
-            .children(report.map(|r| sparkline(&r.today_hours, theme)))
+            .children(body)
+            .children(
+                today
+                    .filter(|_| readable)
+                    .map(|(_, hours)| sparkline(&hours, theme)),
+            )
             .on_click(cx.listener(|r, _, w, cx| r.toggle_stats(w, cx)))
     }
 
@@ -1640,4 +1713,32 @@ fn window_controls(window: &Window, theme: &Theme) -> impl IntoElement + use<> {
             false,
         ))
         .child(button("win-close", "\u{E8BB}", Close, true))
+}
+
+/// Modelo, respuestas y costo de una conversación.
+fn conversation_note(u: &SessionUsage) -> String {
+    let mut parts = Vec::new();
+    if !u.model.is_empty() {
+        parts.push(u.model.clone());
+    }
+    parts.push(responses(u.responses));
+    if u.priced && u.cost > 0.0 {
+        parts.push(format_cost(u.cost));
+    }
+    parts.join(" · ")
+}
+
+/// En una línea, cuando el plan ocupa la tarjeta: tokens y costo o, sin
+/// precio, respuestas.
+fn conversation_line(u: &SessionUsage) -> String {
+    let extra = if u.priced && u.cost > 0.0 {
+        format_cost(u.cost)
+    } else {
+        responses(u.responses)
+    };
+    format!("Esta sesión: {} tokens · {extra}", format_tokens(u.tokens))
+}
+
+fn responses(n: u64) -> String {
+    format!("{n} {}", if n == 1 { "respuesta" } else { "respuestas" })
 }

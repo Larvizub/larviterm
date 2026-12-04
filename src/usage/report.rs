@@ -119,6 +119,16 @@ pub struct Report {
     pub today_tokens: u64,
     /// Tokens por hora de hoy, para la mini-gráfica de la barra lateral.
     pub today_hours: [u64; 24],
+    /// Lo de hoy de cada agente, por su identificador.
+    pub today_by_agent: BTreeMap<String, Today>,
+}
+
+/// Consumo de hoy de un agente.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Today {
+    pub tokens: u64,
+    /// Tokens por hora.
+    pub hours: [u64; 24],
 }
 
 const TOKENS: &str = "(input+output+cache_read+cache_5m+cache_1h)";
@@ -242,14 +252,18 @@ pub fn build(store: &Store, filter: &Filter, now_ms: i64) -> Result<Report> {
 
     let midnight = local_midnight(today);
     let mut stmt = store.conn.prepare_cached(&format!(
-        "SELECT ts, COALESCE(cost,0), {TOKENS} FROM events WHERE ts>=?1"
+        "SELECT ts, COALESCE(cost,0), {TOKENS}, agent FROM events WHERE ts>=?1"
     ))?;
     let mut q = stmt.query([midnight])?;
     while let Some(r) = q.next()? {
         let tokens: u64 = r.get(2)?;
+        let hour = local(r.get(0)?).hour() as usize;
         report.today_cost += r.get::<_, f64>(1)?;
         report.today_tokens += tokens;
-        report.today_hours[local(r.get(0)?).hour() as usize] += tokens;
+        report.today_hours[hour] += tokens;
+        let agent = report.today_by_agent.entry(r.get(3)?).or_default();
+        agent.tokens += tokens;
+        agent.hours[hour] += tokens;
     }
     Ok(report)
 }
@@ -556,6 +570,9 @@ mod tests {
         // ayer a las 11:00 entra en el tramo equivalente del día anterior
         assert_eq!(r.previous.unwrap().responses, 1);
         assert_eq!(r.today_tokens, 1_000_320);
+        let (claude, codex) = (&r.today_by_agent["claude"], &r.today_by_agent["codex"]);
+        assert_eq!((claude.tokens, codex.tokens), (1_000_010, 310));
+        assert_eq!((claude.hours[11], codex.hours[10]), (1_000_010, 310));
     }
 
     #[test]
