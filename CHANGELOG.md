@@ -1,5 +1,9 @@
 # Registro de cambios
 
+## 0.12.3
+
+- Configuración → Acerca de ya no muestra el historial de cambios: la página queda corta y se ve completa de un vistazo, hasta «Incluir betas».
+
 ## 0.12.2
 
 - «Redactar» y «Revisar» usan Kimi Code cuando es el agente de la sesión. Antes Kimi no sabía redactar, así que con él abierto se usaba otro de los instalados (normalmente Claude Code). Si hay varios abiertos, eliges cuál, como con los demás.
