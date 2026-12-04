@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
+use super::brackets::{Pair, Skip};
 use super::language::Language;
 
 /// Pausa que separa dos grupos de escritura al deshacer.
@@ -940,61 +941,9 @@ impl Buffer {
         text
     }
 
-    /// Paréntesis o llave que empareja con el que hay junto al cursor.
-    pub fn matching_bracket(&self) -> Option<(Pos, Pos)> {
-        const OPEN: &str = "([{";
-        const CLOSE: &str = ")]}";
-        const LIMIT: usize = 3_000;
-        let head = self.sel.head;
-        let line = &self.lines[head.line];
-        let here = line[head.col..]
-            .chars()
-            .next()
-            .filter(|c| OPEN.contains(*c) || CLOSE.contains(*c))
-            .map(|c| (head, c));
-        let (at, c) = here.or_else(|| {
-            let c = line[..head.col].chars().next_back()?;
-            (OPEN.contains(c) || CLOSE.contains(c)).then(|| (pos(head.line, head.col - 1), c))
-        })?;
-        let mut depth = 0;
-        if let Some(k) = OPEN.find(c) {
-            let close = CLOSE.as_bytes()[k];
-            let below = self.lines.iter().enumerate().skip(at.line).take(LIMIT);
-            for (i, line) in below {
-                let from = if i == at.line { at.col } else { 0 };
-                for (j, b) in line.bytes().enumerate().skip(from) {
-                    if b == c as u8 {
-                        depth += 1;
-                    } else if b == close {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Some((at, pos(i, j)));
-                        }
-                    }
-                }
-            }
-        } else {
-            let k = CLOSE.find(c)?;
-            let open = OPEN.as_bytes()[k];
-            for i in (at.line.saturating_sub(LIMIT)..=at.line).rev() {
-                let to = if i == at.line {
-                    at.col + 1
-                } else {
-                    self.lines[i].len()
-                };
-                for (j, b) in self.lines[i].as_bytes()[..to].iter().enumerate().rev() {
-                    if *b == c as u8 {
-                        depth += 1;
-                    } else if *b == open {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Some((pos(i, j), at));
-                        }
-                    }
-                }
-            }
-        }
-        None
+    /// Par de corchetes junto al cursor o, si no, el más cercano que lo encierra.
+    pub fn active_pair(&self, skip: Skip) -> Option<Pair> {
+        super::brackets::active_pair(&self.lines, self.sel.head, skip)
     }
 
     // --- IME --------------------------------------------------------------------------
@@ -1353,14 +1302,17 @@ mod tests {
     }
 
     #[test]
-    fn brackets_match_across_lines() {
+    fn active_pair_follows_the_cursor() {
         let mut b = buf("fn a(x) {\n  {}\n}");
-        at(&mut b, 0, 8);
-        assert_eq!(b.matching_bracket(), Some((pos(0, 8), pos(2, 0))));
+        let block = (pos(0, 8), pos(2, 0));
         at(&mut b, 2, 1);
-        assert_eq!(b.matching_bracket(), Some((pos(0, 8), pos(2, 0))));
+        let found = b.active_pair(&|_, _| false).map(|p| (p.open, p.close));
+        assert_eq!(found, Some(block));
+        at(&mut b, 1, 0);
+        let found = b.active_pair(&|_, _| false).map(|p| (p.open, p.close));
+        assert_eq!(found, Some(block));
         at(&mut b, 0, 1);
-        assert_eq!(b.matching_bracket(), None);
+        assert_eq!(b.active_pair(&|_, _| false), None);
     }
 
     #[test]
@@ -1475,7 +1427,7 @@ mod tests {
                     count += c.new as isize - c.old as isize;
                 }
                 assert_eq!(count, b.len() as isize);
-                b.matching_bracket();
+                b.active_pair(&|_, _| false);
             }
             while b.redo() {}
             let last = b.text();

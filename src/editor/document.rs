@@ -76,6 +76,8 @@ pub enum LoadError {
     TooBig(u64),
     Missing,
     Io(String),
+    /// Una imagen que no se pudo mostrar; el texto dice por qué.
+    Picture(String),
 }
 
 impl LoadError {
@@ -88,6 +90,7 @@ impl LoadError {
             ),
             LoadError::Missing => "El archivo ya no existe.".into(),
             LoadError::Io(e) => format!("No se pudo abrir: {e}"),
+            LoadError::Picture(why) => why.clone(),
         }
     }
 }
@@ -114,7 +117,7 @@ pub fn load(path: &Path) -> Result<Document, LoadError> {
     })
 }
 
-fn io_error(e: std::io::Error) -> LoadError {
+pub(crate) fn io_error(e: std::io::Error) -> LoadError {
     match e.kind() {
         std::io::ErrorKind::NotFound => LoadError::Missing,
         std::io::ErrorKind::PermissionDenied => {

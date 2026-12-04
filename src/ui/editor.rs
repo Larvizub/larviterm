@@ -17,12 +17,16 @@ use super::components::{Ellipsis, icon, icon_button};
 use super::controls::{Kind, button, field};
 use super::input::{InputEvent, TextInput};
 use super::label::label;
-use crate::actions::{Copy, Find, Paste, SaveFile, SelectAll, text};
+use super::picture::{PictureEvent, PictureView};
+use crate::actions::{
+    Copy, DecreaseFont, Find, IncreaseFont, Paste, ResetFont, SaveFile, SelectAll, text,
+};
 use crate::assets::Icon;
 use crate::config::Settings;
 use crate::editor::buffer::{Buffer, Indent, Pos, char_width, pos, to_utf16};
 use crate::editor::document::{self, Document, Encoding, Eol, LoadError, Stamp};
 use crate::editor::highlight::{Highlighter, Token};
+use crate::editor::picture::{self, Picture};
 use crate::editor::{language, search};
 use crate::terminal::element::terminal_font;
 use crate::theme::{ActiveTheme, Theme, alpha, hex};
@@ -63,6 +67,16 @@ enum Content {
     Loading,
     Failed(LoadError),
     Open(Box<Open>),
+    Picture {
+        view: Entity<PictureView>,
+        _subscription: Subscription,
+    },
+}
+
+/// Lo que se leyó del disco: texto para editar o una imagen para verla.
+enum Loaded {
+    Text(Result<Document, LoadError>),
+    Picture(Result<Picture, LoadError>),
 }
 
 /// Cómo crece la selección al arrastrar.
@@ -108,6 +122,8 @@ pub struct EditorView {
     content: Content,
     /// Se sustituye al abrir otro archivo, mientras no se edite.
     pub preview: bool,
+    /// Una SVG se ve como imagen salvo que se pida su código.
+    as_code: bool,
     stamp: Option<Stamp>,
     conflict: Option<Conflict>,
     scroll: Point<Pixels>,
@@ -143,6 +159,7 @@ impl EditorView {
             path,
             content: Content::Loading,
             preview,
+            as_code: false,
             stamp: None,
             conflict: None,
             scroll: Point::default(),
@@ -207,6 +224,13 @@ impl EditorView {
         }
     }
 
+    fn picture(&self) -> Option<&Entity<PictureView>> {
+        match &self.content {
+            Content::Picture { view: p, .. } => Some(p),
+            _ => None,
+        }
+    }
+
     /// El archivo cambió de nombre o de carpeta.
     pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.path = path;
@@ -224,21 +248,78 @@ impl EditorView {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
+        let as_code = self.as_code;
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
                 .spawn({
                     let path = path.clone();
-                    async move { document::load(&path) }
+                    async move { read(&path, as_code) }
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
-                if v.path == path {
-                    v.loaded(found, cx);
+                if v.path != path || v.as_code != as_code {
+                    return;
+                }
+                match found {
+                    Loaded::Text(found) => v.loaded(found, cx),
+                    Loaded::Picture(found) => v.pictured(found, cx),
                 }
             });
         })
         .detach();
+    }
+
+    fn pictured(&mut self, found: Result<Picture, LoadError>, cx: &mut Context<Self>) {
+        match found {
+            Ok(p) => {
+                self.stamp = p.stamp;
+                self.conflict = None;
+                if let Some(view) = self.picture() {
+                    view.update(cx, |v, cx| v.replace(p, cx));
+                } else {
+                    let svg = picture::is_svg(&self.path);
+                    let view = cx.new(|cx| PictureView::new(p, svg, cx));
+                    let subscription = cx.subscribe(&view, |v, _, event, cx| match event {
+                        PictureEvent::ShowCode => v.show_code(true, cx),
+                        PictureEvent::OpenExternal => {
+                            cx.emit(EditorEvent::OpenExternal(v.path.clone()))
+                        }
+                    });
+                    self.content = Content::Picture {
+                        view,
+                        _subscription: subscription,
+                    };
+                }
+            }
+            // A medio escribir puede no leerse: se queda la anterior hasta el próximo cambio.
+            Err(e) if self.picture().is_some() && e != LoadError::Missing => {}
+            Err(e) => {
+                self.stamp = Stamp::of(&self.path);
+                self.content = Content::Failed(e);
+            }
+        }
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+
+    /// Una SVG: su código para editarlo, o la imagen.
+    fn show_code(&mut self, code: bool, cx: &mut Context<Self>) {
+        if code == self.as_code {
+            return;
+        }
+        if self.is_dirty() {
+            cx.emit(EditorEvent::Notice(
+                "Guarda los cambios para ver la imagen".into(),
+            ));
+            return;
+        }
+        self.as_code = code;
+        self.find = None;
+        self.goto = None;
+        self.content = Content::Loading;
+        self.load(cx);
+        cx.notify();
     }
 
     fn loaded(&mut self, found: Result<Document, LoadError>, cx: &mut Context<Self>) {
@@ -276,9 +357,27 @@ impl EditorView {
 
     /// Otro programa (un agente, git…) pudo tocar el archivo.
     fn on_disk(&mut self, stamp: Option<Stamp>, cx: &mut Context<Self>) {
+        if self.picture().is_some() {
+            if stamp != self.stamp {
+                self.stamp = stamp;
+                if stamp.is_none() {
+                    self.content = Content::Failed(LoadError::Missing);
+                    cx.notify();
+                } else {
+                    self.load(cx);
+                }
+            }
+            return;
+        }
         if self.open().is_none() {
-            // Apareció después de abrir el panel.
-            if matches!(self.content, Content::Failed(LoadError::Missing)) && stamp.is_some() {
+            let retry = match &self.content {
+                // Apareció después de abrir el panel.
+                Content::Failed(LoadError::Missing) => stamp.is_some(),
+                // Una imagen a medio escribir: se vuelve a probar cuando cambie.
+                Content::Failed(LoadError::Picture(_)) => stamp.is_some() && stamp != self.stamp,
+                _ => false,
+            };
+            if retry {
                 self.content = Content::Loading;
                 self.load(cx);
             }
@@ -380,6 +479,18 @@ impl EditorView {
         }
     }
 
+    /// ⌘+, ⌘− y ⌘0 amplían la imagen; con texto siguen cambiando la letra.
+    fn zoom(&mut self, bigger: Option<bool>, cx: &mut Context<Self>) {
+        let Some(view) = self.picture().cloned() else {
+            cx.propagate();
+            return;
+        };
+        view.update(cx, |v, cx| match bigger {
+            Some(bigger) => v.step(bigger, cx),
+            None => v.fit_to_panel(cx),
+        });
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.conflict = None;
         self.load(cx);
@@ -446,7 +557,7 @@ impl EditorView {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // En plena composición de un acento manda el sistema de entrada.
-        if self.open().is_some_and(|o| o.buffer.marked.is_some()) {
+        if self.open().is_none_or(|o| o.buffer.marked.is_some()) {
             return;
         }
         let m = event.keystroke.modifiers;
@@ -535,6 +646,26 @@ impl EditorView {
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(o) = self.open() {
             cx.write_to_clipboard(ClipboardItem::new_string(o.buffer.copy()));
+        } else if let Some(view) = self.picture() {
+            let image = view.read(cx).picture().image.clone();
+            let path = self.path.clone();
+            cx.spawn(async move |this, cx| {
+                let found = cx
+                    .background_executor()
+                    .spawn(async move { picture::for_clipboard(&path, &image) })
+                    .await;
+                let _ = this.update(cx, |_, cx| {
+                    let notice = match found {
+                        Some(image) => {
+                            cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                            "Imagen copiada"
+                        }
+                        None => "No se pudo copiar la imagen",
+                    };
+                    cx.emit(EditorEvent::Notice(notice.into()));
+                });
+            })
+            .detach();
         }
     }
 
@@ -579,6 +710,9 @@ impl EditorView {
     ) {
         window.focus(&self.focus);
         cx.stop_propagation();
+        if self.open().is_none() {
+            return;
+        }
         if let Some(thumb) = self.thumb()
             && event.position.x >= thumb.left() - px(4.)
         {
@@ -713,6 +847,9 @@ impl EditorView {
     // --- Buscar -----------------------------------------------------------------------------------
 
     fn open_find(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open().is_none() {
+            return;
+        }
         self.goto = None;
         let picked = self
             .open()
@@ -967,9 +1104,30 @@ impl EditorView {
         let tab = b.indent.width();
         let (sel, head) = (b.sel, b.head());
         let colors = Palette::new(&theme);
-        let matching = focused.then(|| b.matching_bracket()).flatten();
         let left = self.geometry.left;
         let scroll_x = self.scroll.x;
+        // El par de corchetes del cursor: sus corchetes y la guía de su bloque
+        // llevan el color de su profundidad.
+        let skip = |line: usize, col: usize| {
+            o.highlighter
+                .spans(line)
+                .iter()
+                .any(|(r, t)| matches!(t, Token::String | Token::Comment) && r.contains(&col))
+        };
+        let pair = focused
+            .then(|| b.active_pair(&skip))
+            .flatten()
+            .map(|p| (p, pair_color(&theme, p.depth)));
+        // La guía baja por la sangría menor de las dos líneas del par.
+        let guide_x = pair
+            .filter(|(p, _)| p.open.line != p.close.line)
+            .map(|(p, _)| {
+                let indent = |l: usize| {
+                    use crate::editor::buffer::{indentation, visual_col};
+                    visual_col(indentation(b.line(l)), tab)
+                };
+                left + advance * indent(p.open.line).min(indent(p.close.line)) as f32 - scroll_x
+            });
         let found = self
             .find
             .as_ref()
@@ -1010,6 +1168,36 @@ impl EditorView {
                     theme.wash(0.08),
                 ));
             }
+            // Guía del par activo, por encima de las de sangría.
+            if let Some((p, color)) = pair {
+                let thin = px(1.);
+                let bottom = top + line_height;
+                let piece = match guide_x {
+                    // Bajo la línea que abre, de la guía al corchete.
+                    Some(gx) if line == p.open.line => Some(Bounds::from_corners(
+                        point(gx, bottom - thin),
+                        point(x(p.open.col).max(gx + thin), bottom),
+                    )),
+                    // Sobre la línea que cierra, de la guía al corchete.
+                    Some(gx) if line == p.close.line => Some(Bounds::from_corners(
+                        point(gx, top),
+                        point(x(p.close.col).max(gx + thin), top + thin),
+                    )),
+                    Some(gx) if p.open.line < line && line < p.close.line => {
+                        Some(Bounds::new(point(gx, top), size(thin, line_height)))
+                    }
+                    // En una sola línea, un subrayado de un corchete al otro.
+                    None if line == p.open.line => Some(Bounds::from_corners(
+                        point(x(p.open.col), bottom - thin),
+                        point(x(p.close.col + 1), bottom),
+                    )),
+                    _ => None,
+                };
+                let strength = if guide_x.is_some() { 0.85 } else { 0.55 };
+                if let Some(piece) = piece {
+                    frame.guides.push(fill(piece, alpha(color, strength)));
+                }
+            }
             if let Some((found, current)) = found {
                 let from = found.partition_point(|m| m.0.line < line);
                 for (i, (a, z)) in found.iter().enumerate().skip(from) {
@@ -1044,15 +1232,15 @@ impl EditorView {
                     }
                 }
             }
-            if let Some((a, z)) = matching {
-                for p in [a, z] {
-                    if p.line == line {
+            if let Some((p, color)) = pair {
+                for at in [p.open, p.close] {
+                    if at.line == line {
                         frame.marks.push(fill(
                             Bounds::from_corners(
-                                point(x(p.col), top),
-                                point(x(p.col + 1), top + line_height),
+                                point(x(at.col), top),
+                                point(x(at.col + 1), top + line_height),
                             ),
-                            theme.wash(0.18),
+                            alpha(color, if p.touching { 0.34 } else { 0.2 }),
                         ));
                     }
                 }
@@ -1384,6 +1572,21 @@ impl EditorView {
                         }),
                 )
                 .child(div().flex_1().min_w_0())
+                .when(picture::is_svg(&self.path), |d| {
+                    d.child(
+                        div()
+                            .id("show-picture")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(5.))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(hex(theme.text)))
+                            .child(icon(Icon::Image, 11., hex(theme.muted)))
+                            .child("Ver la imagen")
+                            .on_click(cx.listener(|v, _, _, cx| v.show_code(false, cx))),
+                    )
+                })
                 .child(
                     div()
                         .id("goto-line")
@@ -1428,6 +1631,19 @@ impl EditorView {
     }
 }
 
+/// En segundo plano: si el archivo se edita como texto o se mira como imagen.
+fn read(path: &Path, as_code: bool) -> Loaded {
+    if !as_code && picture::is_picture(path) {
+        return Loaded::Picture(picture::load(path));
+    }
+    match document::load(path) {
+        Err(LoadError::Binary) if picture::looks_like_picture(path) => {
+            Loaded::Picture(picture::load(path))
+        }
+        found => Loaded::Text(found),
+    }
+}
+
 fn select_lines(b: &mut Buffer, anchor: usize, line: usize) {
     let after = |l: usize, b: &Buffer| {
         if l + 1 < b.len() {
@@ -1462,6 +1678,13 @@ fn indent_level(b: &Buffer, line: usize, tab: usize) -> usize {
         (Some(a), Some(z)) => a.min(z),
         _ => 0,
     }
+}
+
+/// Color de un par de corchetes según cuántos lo rodean; se repite en ciclo.
+fn pair_color(theme: &Theme, depth: usize) -> u32 {
+    // Amarillo, magenta, azul y cian del tema.
+    const CYCLE: [usize; 4] = [3, 5, 4, 6];
+    theme.ansi[CYCLE[depth % CYCLE.len()]]
 }
 
 /// Lo que se pinta en un cuadro.
@@ -1785,6 +2008,9 @@ impl Render for EditorView {
                 let e = e.clone();
                 self.render_failed(&e, &theme, cx)
             }
+            Content::Picture { view: p, .. } => {
+                div().flex_1().min_h_0().flex().flex_col().child(p.clone())
+            }
             Content::Open(_) => {
                 let painted = entity.clone();
                 div().flex_1().min_h_0().mt(px(4.)).relative().child(
@@ -1806,12 +2032,15 @@ impl Render for EditorView {
             .min_h_0()
             .flex()
             .flex_col()
-            .cursor(CursorStyle::IBeam)
+            .when(self.open().is_some(), |d| d.cursor(CursorStyle::IBeam))
             .on_key_down(cx.listener(Self::on_key))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(|v, _: &Find, w, cx| v.open_find(false, w, cx)))
+            .on_action(cx.listener(|v, _: &IncreaseFont, _, cx| v.zoom(Some(true), cx)))
+            .on_action(cx.listener(|v, _: &DecreaseFont, _, cx| v.zoom(Some(false), cx)))
+            .on_action(cx.listener(|v, _: &ResetFont, _, cx| v.zoom(None, cx)))
             .on_action(cx.listener(|v, _: &SaveFile, _, cx| {
                 v.save(cx);
             }))

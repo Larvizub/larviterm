@@ -167,7 +167,13 @@ El editor es nativo: resaltado para unos 50 lenguajes, sangrado y pares automát
 buscar y reemplazar, comentar, mover y duplicar líneas. Respeta codificación (UTF-8
 o Latin-1), saltos de línea, permisos y enlaces, y guarda de forma atómica. Si un
 agente cambia el archivo se recarga solo; si tenías cambios sin guardar, eliges. No
-se puede cerrar ni salir perdiendo cambios sin que pregunte. Límite: 10 MB, texto.
+se puede cerrar ni salir perdiendo cambios sin que pregunte. Límite: 10 MB de texto.
+
+Las imágenes se ven en el mismo panel: PNG, JPEG, GIF y WebP (también animados),
+BMP, ICO, TIFF, SVG y otras, hasta 256 MB. Se ajustan al panel; ⌘+ y ⌘− (o ⌘ y la
+rueda) las amplían, el doble clic pasa al tamaño real y se mueven arrastrando. ⌘C
+copia la imagen, y si un agente la cambia se recarga sola. Las SVG tienen «Ver el
+código» para editarlas. HEIC o AVIF se abren con su aplicación.
 
 **Sesiones (⇧⌘H).** El historial de tus conversaciones con Claude Code, Codex,
 OpenCode y Kimi Code, con búsqueda en todo el texto (sin distinguir acentos ni mayúsculas) y
@@ -354,7 +360,7 @@ src/layout.rs      árbol de paneles (lógica pura)
 src/projects.rs    accesos directos a carpetas
 src/limits.rs      uso del plan (sesión, semana y contexto)
 src/commands/      biblioteca de comandos y catálogo de fábrica
-src/editor/        texto, historial, resaltado, lectura y guardado
+src/editor/        texto, historial, resaltado, lectura, guardado e imágenes
 src/files/         árbol, iconos, marcas de git, búsqueda y operaciones
 src/terminal/      PTY, emulador, bloques, teclado, ratón y dibujo
 src/agents/        detección por proceso (libproc y sysctl; en Windows, sysinfo)

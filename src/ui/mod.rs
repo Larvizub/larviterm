@@ -15,6 +15,7 @@ pub mod label;
 pub mod limits;
 pub mod manual;
 pub mod palette;
+pub mod picture;
 pub mod pr_form;
 pub mod prices;
 pub mod projects;
