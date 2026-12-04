@@ -37,11 +37,11 @@ use crate::layout::{Axis, Direction, Divider, Node, PaneId, Preset, Rect};
 use crate::limits::{self, Snapshot};
 use crate::platform;
 use crate::projects::{self, Projects};
-use crate::session::{ManualState, Session, TabState, WorkspaceState};
+use crate::session::{AgentRun, ManualState, Session, TabState, WorkspaceState};
 use crate::sessions;
 use crate::terminal::view::{PaneEvent, TerminalView};
 use crate::theme::{ActiveTheme, THEMES, Theme};
-use crate::usage::{LiveQuery, Request, RunSample, SessionKey};
+use crate::usage::{LiveQuery, Request, RunSample, SessionKey, Sources};
 
 /// Separación entre paneles; también es el grosor del divisor arrastrable.
 pub const GAP: f32 = 6.0;
@@ -54,6 +54,9 @@ const CODEX_EVERY: usize = 10;
 const PR_CHECK: Duration = Duration::from_secs(60);
 const AUTO_FETCH: Duration = Duration::from_secs(300);
 const MIN_SIDE_WIDTH: f32 = 300.0;
+/// Cuánto tienen que llevar en espera todos los agentes antes de reiniciar para
+/// actualizar: algunos solo se sabe que trabajan porque escriben en pantalla.
+const RESTART_QUIET_MS: i64 = 8_000;
 
 pub struct Tab {
     pub id: u64,
@@ -184,6 +187,9 @@ pub struct Root {
     quitting: bool,
     /// Al salir, instalar la actualización preparada y volver a abrir la app.
     install_on_quit: bool,
+    /// Desde cuándo están en espera todos los agentes, mientras se aguarda
+    /// para reiniciar.
+    idle_since: Option<i64>,
     pub(super) updater: Entity<Updater>,
     window_bounds: [f32; 4],
     _tasks: Vec<Task<()>>,
@@ -278,6 +284,7 @@ impl Root {
             dirty: false,
             quitting: false,
             install_on_quit: false,
+            idle_since: None,
             updater: updater.clone(),
             window_bounds: session.window.unwrap_or_default(),
             _tasks: Vec::new(),
@@ -429,6 +436,7 @@ impl Root {
                 last_scan = now;
                 let applied = this.update_in(cx, |r, window, cx| {
                     r.apply_scan(found, elapsed, window, cx);
+                    r.restart_if_idle(window, cx);
                     if std::mem::take(&mut r.dirty) {
                         r.save(cx);
                     }
@@ -465,6 +473,8 @@ impl Root {
         let restore = Settings::get(cx).config.window.restore_session;
         if restore {
             session.group(|p| self.projects.get(p).is_some());
+            let sources = Sources::detect();
+            let mut resumed = HashSet::new();
             for w in session.workspaces {
                 let id = self.id();
                 let mut tabs = Vec::new();
@@ -476,7 +486,22 @@ impl Root {
                             (None, Some(m)) => {
                                 self.create_manual(m.cwd.clone(), m.model.clone(), window, cx)
                             }
-                            (None, None) => self.create_pane(t.cwds.get(&old).cloned(), window, cx),
+                            (None, None) => {
+                                let pane = self.create_pane(t.cwds.get(&old).cloned(), window, cx);
+                                if let Some(command) = t.agents.get(&old).and_then(|run| {
+                                    let kind = AgentKind::from_id(&run.kind)?;
+                                    // La misma conversación en dos paneles: solo
+                                    // la retoma el primero.
+                                    let session = run
+                                        .session
+                                        .as_deref()
+                                        .filter(|s| resumed.insert((kind, s.to_string())));
+                                    sessions::reopen_command(kind, session, &sources)
+                                }) {
+                                    self.run_in(pane, command, cx);
+                                }
+                                pane
+                            }
                         };
                         ids.insert(old, new);
                         new
@@ -550,6 +575,27 @@ impl Root {
                                         ManualState {
                                             cwd: m.cwd().to_path_buf(),
                                             model: m.model().map(String::from),
+                                        },
+                                    ))
+                                })
+                                .collect(),
+                            agents: t
+                                .root
+                                .panes()
+                                .into_iter()
+                                .filter_map(|p| {
+                                    let view = self.pane(p)?.read(cx);
+                                    let agent = view.process.agent.as_ref()?;
+                                    // Solo Claude dice cuál es; de los demás se
+                                    // deduce por su consumo en la carpeta.
+                                    let session = agent.session_id.clone().or_else(|| {
+                                        view.usage.as_ref().and_then(|u| u.session.clone())
+                                    });
+                                    Some((
+                                        p,
+                                        AgentRun {
+                                            kind: agent.kind.id().into(),
+                                            session,
                                         },
                                     ))
                                 })
@@ -2199,6 +2245,8 @@ impl Root {
                 SettingsEvent::RevealFolder(path) => cx.open_with_system(path),
                 SettingsEvent::Notice(text) => root.show_toast(text.clone(), cx),
                 SettingsEvent::RestartToUpdate => root.quit(true, window, cx),
+                SettingsEvent::RestartNow => root.restart_now(window, cx),
+                SettingsEvent::CancelRestart => root.cancel_restart(cx),
                 SettingsEvent::Suggest(command) => {
                     root.close_overlay(window, cx);
                     if let Some(v) = root.active_view() {
@@ -2834,8 +2882,56 @@ impl Root {
     }
 
     fn quit_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let working = self
-            .panes
+        let working = self.working_agents(cx);
+        if working == 0 {
+            return self.finish_quit(cx);
+        }
+        let title = format!("Hay {} trabajando", plural_agents(working));
+        let resume = Settings::get(cx).config.window.restore_session;
+        if self.install_on_quit {
+            let detail = if resume {
+                "Larviterm puede esperar a que terminen y reiniciarse solo. Si reinicias \
+                 ahora, se interrumpe lo que están haciendo. En los dos casos, al volver \
+                 cada uno retoma su conversación."
+            } else {
+                "Larviterm puede esperar a que terminen y reiniciarse solo. Si reinicias \
+                 ahora, se terminan sus procesos."
+            };
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                &title,
+                Some(detail),
+                &["Reiniciar al terminar", "Reiniciar ahora", "Cancelar"],
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                let answer = answer.await;
+                let _ = this.update(cx, |root, cx| match answer {
+                    Ok(0) => root.wait_for_agents(cx),
+                    Ok(1) => root.finish_quit(cx),
+                    _ => root.install_on_quit = false,
+                });
+            })
+            .detach();
+            return;
+        }
+        let detail = if resume {
+            "Al salir se interrumpen. Cuando vuelvas a abrir Larviterm, cada uno retoma \
+             su conversación."
+        } else {
+            "Al salir se terminan sus procesos."
+        };
+        self.confirm(
+            Some((title, detail.into(), "Salir")),
+            window,
+            cx,
+            |root, _, cx| root.finish_quit(cx),
+        );
+    }
+
+    /// Agentes y paneles en Modo Manual que trabajan o esperan una respuesta.
+    fn working_agents(&self, cx: &App) -> usize {
+        self.panes
             .values()
             .filter(|p| {
                 let v = p.view.read(cx);
@@ -2849,30 +2945,62 @@ impl Root {
                 .manuals
                 .values()
                 .filter(|m| m.view.read(cx).busy())
-                .count();
-        self.confirm(
-            (working > 0).then(|| {
-                (
-                    format!("Hay {} trabajando", plural_agents(working)),
-                    "Al salir se terminan sus procesos.".into(),
-                    "Salir",
-                )
-            }),
-            window,
-            cx,
-            |root, _, cx| {
-                if root.install_on_quit
-                    && let Err(e) = root.updater.read(cx).apply()
-                {
-                    root.install_on_quit = false;
-                    root.show_toast(format!("No se pudo actualizar. {e}"), cx);
-                    return;
-                }
-                root.quitting = true;
-                root.save(cx);
-                cx.quit();
-            },
-        );
+                .count()
+    }
+
+    fn finish_quit(&mut self, cx: &mut Context<Self>) {
+        self.updater.update(cx, |u, cx| u.set_waiting(false, cx));
+        if self.install_on_quit
+            && let Err(e) = self.updater.read(cx).apply()
+        {
+            self.install_on_quit = false;
+            self.show_toast(format!("No se pudo actualizar. {e}"), cx);
+            return;
+        }
+        self.quitting = true;
+        self.save(cx);
+        cx.quit();
+    }
+
+    // --- Reiniciar al terminar los agentes ------------------------------------------
+
+    fn wait_for_agents(&mut self, cx: &mut Context<Self>) {
+        self.idle_since = None;
+        self.updater.update(cx, |u, cx| u.set_waiting(true, cx));
+        self.show_toast("Larviterm se reiniciará cuando terminen los agentes", cx);
+    }
+
+    fn cancel_restart(&mut self, cx: &mut Context<Self>) {
+        self.install_on_quit = false;
+        self.updater.update(cx, |u, cx| u.set_waiting(false, cx));
+        self.show_toast("Ya no se reiniciará al terminar los agentes", cx);
+    }
+
+    /// Reinicia sin esperar a los agentes, pero sin perder cambios sin guardar.
+    fn restart_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.install_on_quit = true;
+        let editors: Vec<PaneId> = self.editors.keys().copied().collect();
+        self.guard_unsaved(&editors, window, cx, |root, _, cx| root.finish_quit(cx));
+    }
+
+    /// Con un reinicio pendiente, lo hace cuando todos los agentes llevan un
+    /// rato en espera.
+    fn restart_if_idle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.updater.read(cx).waiting {
+            return;
+        }
+        if self.working_agents(cx) > 0 {
+            self.idle_since = None;
+            return;
+        }
+        let now = now_ms();
+        if now - *self.idle_since.get_or_insert(now) < RESTART_QUIET_MS {
+            return;
+        }
+        self.idle_since = None;
+        self.updater.update(cx, |u, cx| u.set_waiting(false, cx));
+        // Las mismas preguntas que al salir: puede haber cambios sin guardar.
+        self.quit(true, window, cx);
     }
 
     /// `false` si el cierre de la ventana debe esperar una confirmación.

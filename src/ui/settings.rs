@@ -91,6 +91,10 @@ pub enum SettingsEvent {
     Notice(SharedString),
     /// Salir para instalar la actualización preparada.
     RestartToUpdate,
+    /// Reinicia ya, sin esperar a que terminen los agentes.
+    RestartNow,
+    /// Deja de esperar a los agentes para reiniciar.
+    CancelRestart,
 }
 
 pub struct SettingsView {
@@ -1128,6 +1132,32 @@ impl SettingsView {
                 format!("Descargando Larviterm {}…", r.version).into(),
                 format!("{:.0} %", f * 100.0).into(),
                 button("update-get", "Descargando…", Kind::Primary, false, theme)
+                    .into_any_element(),
+            ),
+            Phase::Ready(r) if updater.waiting => (
+                format!("Larviterm {} lista para instalar", r.version).into(),
+                "Se reinicia en cuanto terminen los agentes que están trabajando. Al volver, \
+                 cada uno retoma su conversación."
+                    .into(),
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(
+                        button(
+                            "update-wait-cancel",
+                            "No esperar",
+                            Kind::Secondary,
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::CancelRestart))),
+                    )
+                    .child(
+                        button("update-now", "Reiniciar ahora", Kind::Primary, true, theme)
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::RestartNow)),
+                            ),
+                    )
                     .into_any_element(),
             ),
             Phase::Ready(r) => (

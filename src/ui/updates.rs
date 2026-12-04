@@ -50,6 +50,8 @@ pub struct Updater {
     pub phase: Phase,
     /// Cuándo se consultó GitHub por última vez con éxito.
     pub checked_ms: Option<i64>,
+    /// Lista para instalar: se reinicia en cuanto terminen los agentes.
+    pub waiting: bool,
     target: Target,
     staged: Option<PathBuf>,
     checking: bool,
@@ -77,6 +79,7 @@ impl Updater {
         Self {
             phase: Phase::Idle,
             checked_ms: None,
+            waiting: false,
             target: Target::detect(),
             staged: None,
             checking: false,
@@ -91,6 +94,13 @@ impl Updater {
             .updates
             .betas
             .unwrap_or_else(|| !update::current().pre.is_empty())
+    }
+
+    pub fn set_waiting(&mut self, waiting: bool, cx: &mut Context<Self>) {
+        if self.waiting != waiting {
+            self.waiting = waiting;
+            cx.notify();
+        }
     }
 
     pub fn busy(&self) -> bool {

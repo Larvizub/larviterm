@@ -163,11 +163,13 @@ impl Root {
 
     /// Aviso de una versión nueva: lleva a Configuración → Acerca de.
     fn render_update(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let text = match &self.updater.read(cx).phase {
+        let updater = self.updater.read(cx);
+        let text = match &updater.phase {
             Phase::Available(r) | Phase::Manual(r, _) => {
                 format!("Larviterm {} disponible", r.version)
             }
             Phase::Downloading(r, f) => format!("Descargando {} · {:.0} %", r.version, f * 100.0),
+            Phase::Ready(_) if updater.waiting => "Reinicio al acabar los agentes".into(),
             Phase::Ready(r) => format!("Reinicia para usar la {}", r.version),
             _ => return None,
         };

@@ -49,6 +49,18 @@ pub struct TabState {
     /// la conversación.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub manual: HashMap<PaneId, ManualState>,
+    /// Paneles con un agente abierto. Al restaurar se vuelve a lanzar, con su
+    /// conversación si se sabe cuál era.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub agents: HashMap<PaneId, AgentRun>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentRun {
+    /// Identificador del agente (`claude`, `codex`…).
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -149,6 +161,13 @@ mod tests {
                             model: Some("sonnet".into()),
                         },
                     )]),
+                    agents: HashMap::from([(
+                        1,
+                        AgentRun {
+                            kind: "claude".into(),
+                            session: Some("abc".into()),
+                        },
+                    )]),
                 }],
                 active: 0,
             }],
@@ -175,6 +194,7 @@ mod tests {
             cwds: HashMap::new(),
             files: HashMap::new(),
             manual: HashMap::new(),
+            agents: HashMap::new(),
         };
         let space = |project: Option<&str>, tabs: &[PaneId], active| WorkspaceState {
             name: "x".into(),
@@ -237,6 +257,7 @@ mod tests {
                         cwds: HashMap::new(),
                         files: HashMap::new(),
                         manual: HashMap::new(),
+                        agents: HashMap::new(),
                     }],
                     active: 9,
                 },
@@ -249,6 +270,7 @@ mod tests {
                         cwds: HashMap::new(),
                         files: HashMap::new(),
                         manual: HashMap::new(),
+                        agents: HashMap::new(),
                     }],
                     active: 9,
                 },

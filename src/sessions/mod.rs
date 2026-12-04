@@ -345,6 +345,36 @@ pub fn resume_command(kind: AgentKind, id: &str, fork: bool) -> Option<String> {
     })
 }
 
+/// Orden para volver a abrir, al restaurar la sesión, el agente que tenía un
+/// panel: con su conversación si se sabe cuál era y sigue en disco; si no, uno
+/// nuevo. `None` para los agentes que no se saben reanudar.
+pub fn reopen_command(kind: AgentKind, session: Option<&str>, sources: &Sources) -> Option<String> {
+    if !matches!(
+        kind,
+        AgentKind::Claude | AgentKind::Codex | AgentKind::OpenCode | AgentKind::Kimi
+    ) {
+        return None;
+    }
+    let saved = session.filter(|id| match kind {
+        // Claude estrena el id al arrancar, antes de escribir nada: sin un
+        // mensaje no hay conversación que reanudar.
+        AgentKind::Claude => claude::is_uuid(id) && claude_transcript(&sources.claude, id),
+        _ => true,
+    });
+    saved
+        .and_then(|id| resume_command(kind, id, false))
+        .or_else(|| Some(kind.id_command().to_string()))
+}
+
+/// Si alguna carpeta de proyecto de Claude guarda esa conversación.
+fn claude_transcript(projects: &Path, id: &str) -> bool {
+    let Ok(dirs) = std::fs::read_dir(projects) else {
+        return false;
+    };
+    dirs.flatten()
+        .any(|d| d.path().join(format!("{id}.jsonl")).is_file())
+}
+
 /// Borra el índice del disco.
 pub fn delete_index(db: &Path) {
     for suffix in ["", "-wal", "-shm"] {
@@ -901,6 +931,28 @@ mod tests {
         let shown: String = long.iter().map(|s| s.text.as_str()).collect();
         assert!(shown.chars().count() < 160 && shown.contains(" pago "));
         assert!(long[1].hit && long[1].text == "pago");
+    }
+
+    #[test]
+    fn reopen_resumes_only_what_can_be_resumed() {
+        let (_d, src, _) = setup();
+        std::fs::write(src.claude.join(format!("-p-tienda/{A}.jsonl")), "").unwrap();
+        let r = |k, id| reopen_command(k, id, &src);
+        assert_eq!(
+            r(AgentKind::Claude, Some(A)).unwrap(),
+            format!("claude --resume {A}")
+        );
+        // Sin mensajes todavía: Claude no la escribió y se abre uno nuevo.
+        let unsaved = "bbbbbbbb-b97c-4741-a29f-921b06d64d55";
+        assert_eq!(r(AgentKind::Claude, Some(unsaved)).unwrap(), "claude");
+        assert_eq!(r(AgentKind::Claude, Some("../x")).unwrap(), "claude");
+        assert_eq!(
+            r(AgentKind::Codex, Some("a-1")).unwrap(),
+            "codex resume a-1"
+        );
+        assert_eq!(r(AgentKind::Kimi, None).unwrap(), "kimi");
+        assert_eq!(r(AgentKind::OpenCode, Some("$(x)")).unwrap(), "opencode");
+        assert_eq!(r(AgentKind::Aider, None), None);
     }
 
     #[test]

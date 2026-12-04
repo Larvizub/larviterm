@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::pricing::normalize_model;
 use super::store::Store;
@@ -405,6 +405,9 @@ pub struct SessionUsage {
     pub model: String,
     /// Tamaño del último prompt: aproxima el contexto ocupado.
     pub context: u64,
+    /// La conversación: la pedida o, si se buscó por carpeta, la última con
+    /// actividad. Sirve para reanudarla.
+    pub session: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -445,6 +448,17 @@ pub fn session_usage(store: &Store, agent: &str, key: &SessionKey) -> Result<Opt
     ))?;
     (usage.model, usage.context) =
         stmt.query_row(params![agent, a, b], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    usage.session = match key {
+        SessionKey::Id(id) => Some(id.clone()),
+        SessionKey::Project { .. } => store
+            .conn
+            .prepare_cached(&format!(
+                "SELECT session FROM events WHERE agent=?1 AND {filter} AND session<>''
+                 ORDER BY side ASC, ts DESC LIMIT 1"
+            ))?
+            .query_row(params![agent, a, b], |r| r.get(0))
+            .optional()?,
+    };
     Ok(Some(usage))
 }
 
@@ -686,10 +700,8 @@ mod tests {
             cwd: "/a".into(),
             since_ms: noon() - 3 * HOUR,
         };
-        assert_eq!(
-            session_usage(&s, "codex", &key).unwrap().unwrap().responses,
-            1
-        );
+        let u = session_usage(&s, "codex", &key).unwrap().unwrap();
+        assert_eq!((u.responses, u.session.as_deref()), (1, Some("codex-/a")));
         assert!(
             session_usage(&s, "claude", &SessionKey::Id("x".into()))
                 .unwrap()
