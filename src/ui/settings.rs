@@ -1047,23 +1047,6 @@ impl SettingsView {
     }
 
     fn about(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let changes = include_str!("../../CHANGELOG.md").lines().filter_map(|l| {
-            if let Some(version) = l.strip_prefix("## ") {
-                Some(heading(&format!("Versión {version}"), theme).into_any_element())
-            } else {
-                l.strip_prefix("- ").map(|text| {
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .py(px(3.))
-                        .text_size(px(12.))
-                        .text_color(hex(theme.muted))
-                        .child(div().text_color(hex(theme.accent)).child("•"))
-                        .child(div().flex_1().min_w_0().child(text))
-                        .into_any_element()
-                })
-            }
-        });
         page()
             .child(row(
                 concat!("Larviterm ", env!("CARGO_PKG_VERSION")),
@@ -1081,8 +1064,6 @@ impl SettingsView {
                 theme,
             ))
             .child(self.updates(theme, cx))
-            .child(heading("Historial de cambios", theme))
-            .children(changes)
     }
 
     /// Estado de la actualización, sus novedades y cuándo buscarlas.
