@@ -1,5 +1,10 @@
 # Registro de cambios
 
+## 0.14.0
+
+- Las imágenes se ven en el mismo panel del editor: PNG, JPEG, GIF y WebP (también animados), BMP, ICO, TIFF, SVG y otras, hasta 256 MB. Se ajustan al panel; ⌘+ y ⌘− (o ⌘ y la rueda) las amplían, el doble clic pasa al tamaño real y se mueven arrastrando. ⌘C copia la imagen y, si un agente la cambia, se recarga sola. Las SVG tienen «Ver el código» para editarlas. HEIC, AVIF y otras que no se saben leer se abren con su aplicación.
+- En el editor de código, el par de corchetes donde está el cursor lleva una guía de color: una línea baja por la sangría del bloque, de la línea que lo abre a la que lo cierra, y sus dos corchetes se tiñen del mismo color. En un par de una sola línea, un subrayado va de un corchete al otro. Vale el par que toca el cursor o, si no, el más cercano que lo encierra. El color cambia con la profundidad del bloque, y los corchetes dentro de cadenas y comentarios no cuentan.
+
 ## 0.13.1
 
 - OpenCode 2 vuelve a verse: cambió dónde guarda las conversaciones y Larviterm seguía buscándolas en el sitio de antes. Con una instalación nueva (como suele pasar en Windows) no aparecía nada, ni su consumo en el panel ni sus sesiones en el historial. Ahora se leen las dos versiones, sin contar nada dos veces.
