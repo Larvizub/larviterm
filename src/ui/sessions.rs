@@ -146,7 +146,7 @@ impl SessionsPanel {
             progress: 1.0,
             error: None,
             agent: None,
-            scope: Scope::All,
+            scope: Scope::Here,
             here: None,
             selected: None,
             expanded: None,
@@ -168,7 +168,7 @@ impl SessionsPanel {
         self.active = active;
         self.menu = None;
         if !active && matches!(self.scope, Scope::Folder(_)) {
-            self.scope = Scope::All;
+            self.scope = Scope::Here;
             self.ask(cx);
         }
         if self.enabled {
@@ -472,18 +472,10 @@ impl SessionsPanel {
             Scope::Folder(p) => Some(p.clone()),
             _ => self.here.clone(),
         };
+        // La carpeta va primero: es lo que se muestra al abrir el panel.
         let scopes = segmented(theme)
             .min_w_0()
             .flex_shrink()
-            .child(
-                segment("scope-all", "Todas", self.scope_folder().is_none(), theme)
-                    .flex_none()
-                    .on_click(cx.listener(|p, _, w, cx| {
-                        p.scope = Scope::All;
-                        p.focus_search(w, cx);
-                        p.ask(cx);
-                    })),
-            )
             .children(folder.map(|f| {
                 let name = short_path(&f.to_string_lossy());
                 let hint: SharedString = format!("Solo las de {}", f.display()).into();
@@ -500,7 +492,16 @@ impl SessionsPanel {
                         p.focus_search(w, cx);
                         p.ask(cx);
                     }))
-            }));
+            }))
+            .child(
+                segment("scope-all", "Todas", self.scope_folder().is_none(), theme)
+                    .flex_none()
+                    .on_click(cx.listener(|p, _, w, cx| {
+                        p.scope = Scope::All;
+                        p.focus_search(w, cx);
+                        p.ask(cx);
+                    })),
+            );
         // Con un solo agente no hay nada que filtrar.
         let agents: Vec<AgentKind> = if self.kinds.len() > 1 {
             self.kinds.clone()
@@ -1019,7 +1020,7 @@ impl SessionsPanel {
         if !self.items.is_empty() {
             return None;
         }
-        let filtered = self.scope != Scope::All || self.agent.is_some();
+        let filtered = self.scope_folder().is_some() || self.agent.is_some();
         let text = if self.query.text.is_empty() {
             "No hay sesiones con estos filtros.".to_string()
         } else {
