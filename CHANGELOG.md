@@ -1,5 +1,10 @@
 # Registro de cambios
 
+## 0.12.2
+
+- «Redactar» y «Revisar» usan Kimi Code cuando es el agente de la sesión. Antes Kimi no sabía redactar, así que con él abierto se usaba otro de los instalados (normalmente Claude Code). Si hay varios abiertos, eliges cuál, como con los demás.
+- Kimi corre aislado como el resto: sin herramientas ni subagentes, fuera del repositorio y sin tus skills ni tu AGENTS.md. Su sesión se borra al terminar, así que no aparece en la barra lateral ni en el historial de Kimi. Usa el modelo y el esfuerzo que tengas configurados en Kimi. En Windows se le manda menos diff, porque solo acepta el texto en la línea de órdenes.
+
 ## 0.12.1
 
 - Al fusionar un pull request desde la app en la rama en la que estás, tu copia sigue sin lo fusionado hasta traerlo: compilar o desplegar antes deja fuera esos cambios. Ahora la app consulta el remoto al fusionar y, si tu rama se quedó atrás, lo avisa en la sección de pull requests con un botón «Traer» (solo avanza la rama, nunca mezcla historias).
