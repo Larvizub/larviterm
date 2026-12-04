@@ -1,5 +1,10 @@
 # Registro de cambios
 
+## 0.13.1
+
+- OpenCode 2 vuelve a verse: cambió dónde guarda las conversaciones y Larviterm seguía buscándolas en el sitio de antes. Con una instalación nueva (como suele pasar en Windows) no aparecía nada, ni su consumo en el panel ni sus sesiones en el historial. Ahora se leen las dos versiones, sin contar nada dos veces.
+- La tarjeta de uso de la barra lateral muestra el agente del panel activo y cambia en cuanto pasas a otro. Claude Code y Codex: los límites de su plan, lo que lleva la conversación y sus tokens de hoy. OpenCode y Kimi Code, que no guardan los límites en tu equipo: los tokens de la conversación, el modelo, las respuestas y sus tokens de hoy. En una terminal sin agente se ve, como antes, lo de todos.
+
 ## 0.13.0
 
 - Al volver a abrir Larviterm, cada panel que tenía un agente (Claude Code, Codex, OpenCode o Kimi Code) lo relanza en su carpeta y retoma su conversación. Si no se sabe cuál era, o aún no había ningún mensaje, se abre uno nuevo. Las opciones con que lo lanzaste (modelo, permisos) no se conservan; lo que tengas en sus ajustes, sí.
