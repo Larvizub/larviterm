@@ -139,33 +139,33 @@ mod mac {
 
     /// Deja que solo las zonas que lo piden (`titlebar_area`) muevan la ventana.
     ///
-    /// Con la barra de título transparente, AppKit sigue tratando la franja de
-    /// arriba como barra de título allí donde la vista bajo el puntero diga
-    /// `mouseDownCanMoveWindow`, y la de GPUI lo dice (es lo que hace `NSView` con
-    /// una vista no opaca). El servidor de ventanas movía entonces la ventana al
-    /// arrastrar cualquier cosa de esa franja, como una pestaña. Devuelve si quedó
-    /// aplicado.
+    /// Con la barra de título transparente, AppKit trata la franja de arriba
+    /// (unos 32 pt) como barra de título: el servidor de ventanas mueve la ventana
+    /// al arrastrar cualquier cosa de esa franja, como una pestaña. Lo único que la
+    /// excluye es que la vista diga en `_opaqueRectForWindowMoveWhenInTitlebar`
+    /// qué parte es suya, como hacen los botones; `mouseDownCanMoveWindow` no
+    /// cuenta (macOS 27). La vista de GPUI reclama todo su rectángulo, igual que
+    /// hace el GPUI de Zed. Devuelve si quedó aplicado.
     pub fn disable_native_window_drag() -> bool {
-        use objc::runtime::{BOOL, Class, Imp, NO, Sel, class_addMethod};
+        use objc::runtime::{Class, Imp, Sel, class_addMethod};
 
-        extern "C" fn cannot_move_window(_: &Object, _: Sel) -> BOOL {
-            NO
+        #[repr(C)]
+        struct Rect {
+            origin: [f64; 2],
+            size: [f64; 2],
+        }
+        extern "C" fn whole_view(this: &Object, _: Sel) -> Rect {
+            // SAFETY: `this` es una vista viva; AppKit pregunta desde el hilo principal.
+            unsafe { msg_send![this, bounds] }
         }
         // GPUI registra su vista al cargarse, antes de abrir ninguna ventana.
         let Some(class) = Class::get("GPUIView") else {
             return false;
         };
-        let selector = sel!(mouseDownCanMoveWindow);
-        // SAFETY: la función tiene la firma del selector (BOOL, id, SEL).
-        let ours = unsafe {
-            std::mem::transmute::<extern "C" fn(&Object, Sel) -> BOOL, Imp>(cannot_move_window)
-        };
-        // BOOL es `bool` en ARM y `signed char` en Intel.
-        let types = if cfg!(target_arch = "aarch64") {
-            c"B@:"
-        } else {
-            c"c@:"
-        };
+        let selector = sel!(_opaqueRectForWindowMoveWhenInTitlebar);
+        // SAFETY: la función tiene la firma del selector (NSRect, id, SEL).
+        let ours =
+            unsafe { std::mem::transmute::<extern "C" fn(&Object, Sel) -> Rect, Imp>(whole_view) };
         // SAFETY: GPUI no define el método en su vista: se añade por encima del de
         // NSView, y la función vive lo que el proceso. Si ya está, no cambia nada.
         unsafe {
@@ -173,7 +173,7 @@ mod mac {
                 class as *const Class as *mut Class,
                 selector,
                 ours,
-                types.as_ptr(),
+                c"{CGRect={CGPoint=dd}{CGSize=dd}}@:".as_ptr(),
             )
         };
         class
@@ -377,7 +377,8 @@ mod tests {
     }
 
     /// Si GPUI cambia el nombre de su vista, arrastrar una pestaña volvería a
-    /// mover la ventana.
+    /// mover la ventana. Lo que hace AppKit con el método lo comprueba la orden
+    /// `titlebar` de los guiones de prueba.
     #[cfg(target_os = "macos")]
     #[test]
     fn native_window_drag_is_disabled() {

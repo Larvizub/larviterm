@@ -3,6 +3,7 @@
 //! Lee órdenes de `LARVITERM_SCRIPT` y las aplica a la ventana real:
 //!   wait <ms> · key <atajo> · type <texto> · enter · shot <ruta.png>
 //!   resize <ancho> <alto> · move|down|up <x> <y> · scroll <x> <y> <líneas> · quit
+//!   titlebar <x> <y>: si macOS movería la ventana al arrastrar desde ahí
 
 use std::ffi::{CString, c_void};
 use std::time::Duration;
@@ -67,6 +68,9 @@ fn native(verb: &str, rest: &str) -> bool {
         }
         "right" => right_click(n[0], n[1]),
         "scroll" => scroll(n[0], n[1], n[2]),
+        // Los eventos de estos guiones no pasan por el servidor de ventanas, que
+        // es quien mueve la ventana desde la franja de arriba: se le pregunta a AppKit.
+        "titlebar" => titlebar(n[0], n[1]),
         // Pasa por el sistema de entrada de macOS (acentos, IME).
         "native" => {
             let mut parts = rest.split(' ');
@@ -200,6 +204,41 @@ fn mouse(kind: u64, x: f32, y: f32, clicks: i64) {
             modifierFlags: 0u64 timestamp: 0f64 windowNumber: number context: null
             eventNumber: 0i64 clickCount: clicks pressure: 1f32];
         let _: () = msg_send![w, sendEvent: event];
+    }
+}
+
+/// Si AppKit dejaría que el servidor de ventanas moviera la ventana al arrastrar
+/// desde (x, y), y el tamaño de la región que le envía (12 bytes: vacía).
+fn titlebar(x: f32, y: f32) {
+    unsafe {
+        let w = ns_window();
+        let f: Frame = msg_send![w, frame];
+        let content: Id = msg_send![w, contentView];
+        let theme: Id = msg_send![content, superview];
+        let at = CGPoint {
+            x: x as f64,
+            y: f.size.y - y as f64,
+        };
+        let strip: Frame = msg_send![w, _draggableFrame];
+        let inside = at.x >= strip.origin.x
+            && at.x < strip.origin.x + strip.size.x
+            && at.y >= strip.origin.y
+            && at.y < strip.origin.y + strip.size.y;
+        let owned: BOOL = msg_send![theme, _pointCoincidesWithOpaqueSubview: at];
+        let region: Id = msg_send![w, _lastDragRegionData];
+        let bytes: usize = if region.is_null() {
+            0
+        } else {
+            msg_send![region, length]
+        };
+        let what = if !inside {
+            "fuera de la franja"
+        } else if owned == YES {
+            "de la app"
+        } else {
+            "mueve la ventana"
+        };
+        println!("FRANJA {x} {y}: {what} (región de arrastre: {bytes} bytes)");
     }
 }
 
