@@ -1,6 +1,6 @@
 [package]
 name = "larviterm"
-version = "0.15.0"
+version = "0.15.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Terminal nativa para macOS y Windows con espacios divididos y estadísticas de agentes de IA"
