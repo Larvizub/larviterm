@@ -892,9 +892,20 @@ impl Root {
             .flex()
             .items_center()
             .gap(px(4.))
-            .pl(px(if inset { TRAFFIC_LIGHTS } else { GAP }))
+            .pl(px(if inset { 0. } else { GAP }))
             // En Windows los botones de la ventana llegan hasta el borde.
             .pr(px(if cfg!(windows) { 0. } else { GAP + 2. }))
+            // Alrededor de los semáforos también se mueve la ventana (el ancho
+            // descuenta el `gap`).
+            .when(inset, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .w(px(TRAFFIC_LIGHTS - 4.))
+                        .h_full()
+                        .titlebar_area(),
+                )
+            })
             .when(!self.sidebar, |d| {
                 d.child(
                     icon_button(

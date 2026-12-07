@@ -114,6 +114,8 @@ fn main() {
             });
             UsageModel::new(service, cx)
         });
+        #[cfg(target_os = "macos")]
+        platform::disable_native_window_drag();
         let window = cx
             .open_window(options, |window, cx| {
                 apply_background(&Settings::get(cx).config, window);

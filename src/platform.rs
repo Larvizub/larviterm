@@ -137,6 +137,50 @@ mod mac {
             .detach();
     }
 
+    /// Deja que solo las zonas que lo piden (`titlebar_area`) muevan la ventana.
+    ///
+    /// Con la barra de título transparente, AppKit sigue tratando la franja de
+    /// arriba como barra de título allí donde la vista bajo el puntero diga
+    /// `mouseDownCanMoveWindow`, y la de GPUI lo dice (es lo que hace `NSView` con
+    /// una vista no opaca). El servidor de ventanas movía entonces la ventana al
+    /// arrastrar cualquier cosa de esa franja, como una pestaña. Devuelve si quedó
+    /// aplicado.
+    pub fn disable_native_window_drag() -> bool {
+        use objc::runtime::{BOOL, Class, Imp, NO, Sel, class_addMethod};
+
+        extern "C" fn cannot_move_window(_: &Object, _: Sel) -> BOOL {
+            NO
+        }
+        // GPUI registra su vista al cargarse, antes de abrir ninguna ventana.
+        let Some(class) = Class::get("GPUIView") else {
+            return false;
+        };
+        let selector = sel!(mouseDownCanMoveWindow);
+        // SAFETY: la función tiene la firma del selector (BOOL, id, SEL).
+        let ours = unsafe {
+            std::mem::transmute::<extern "C" fn(&Object, Sel) -> BOOL, Imp>(cannot_move_window)
+        };
+        // BOOL es `bool` en ARM y `signed char` en Intel.
+        let types = if cfg!(target_arch = "aarch64") {
+            c"B@:"
+        } else {
+            c"c@:"
+        };
+        // SAFETY: GPUI no define el método en su vista: se añade por encima del de
+        // NSView, y la función vive lo que el proceso. Si ya está, no cambia nada.
+        unsafe {
+            class_addMethod(
+                class as *const Class as *mut Class,
+                selector,
+                ours,
+                types.as_ptr(),
+            )
+        };
+        class
+            .instance_method(selector)
+            .is_some_and(|m| std::ptr::fn_addr_eq(m.implementation(), ours))
+    }
+
     /// Radio del desenfoque del fondo. Con 30 ya no se lee el texto de detrás;
     /// con 50 solo quedan manchas de color.
     const BLUR_RADIUS: i64 = 50;
@@ -330,6 +374,15 @@ mod tests {
         assert_eq!(strip(r"\\?\C:\Users\a"), PathBuf::from(r"C:\Users\a"));
         assert_eq!(strip(r"\\?\UNC\srv\share"), PathBuf::from(r"\\srv\share"));
         assert_eq!(strip("/Users/a"), PathBuf::from("/Users/a"));
+    }
+
+    /// Si GPUI cambia el nombre de su vista, arrastrar una pestaña volvería a
+    /// mover la ventana.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_window_drag_is_disabled() {
+        assert!(super::disable_native_window_drag());
+        assert!(super::disable_native_window_drag(), "dos veces da igual");
     }
 
     /// Prueba manual: deja un archivo en la papelera.
