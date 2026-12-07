@@ -1,5 +1,9 @@
 # Registro de cambios
 
+## 0.15.2
+
+- En macOS, arrastrar una pestaña seguía moviendo la ventana entera: el arreglo de la 0.15.1 no bastaba en las versiones recientes de macOS. Ahora las pestañas se reordenan, y la ventana solo se mueve desde los huecos vacíos de la barra superior y de la cabecera de la barra lateral, y junto a los botones de la ventana cuando la barra lateral está oculta.
+
 ## 0.15.1
 
 - En macOS, arrastrar una pestaña movía la ventana entera en lugar de cambiarla de sitio: macOS trataba toda la franja de arriba como barra de título. Ahora solo la mueven los huecos vacíos de la barra superior y de la cabecera de la barra lateral, y también el espacio junto a los botones de la ventana cuando la barra lateral está oculta.
