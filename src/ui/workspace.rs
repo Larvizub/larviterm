@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, MouseMoveEvent, Pixels, PromptLevel,
-    SharedString, Subscription, Task, Window, prelude::*, px,
+    ScrollHandle, SharedString, Subscription, Task, Window, prelude::*, px,
 };
 
 use super::changes::{ChangesEvent, ChangesPanel};
@@ -182,6 +182,11 @@ pub struct Root {
     pub(super) project_menu: Option<ProjectMenu>,
     /// Menú del botón + de las pestañas: dónde se abrió.
     pub(super) new_tab_menu: Option<gpui::Point<Pixels>>,
+    /// Desplazamiento de las listas de la barra lateral y del menú de comandos.
+    pub(super) agents_scroll: ScrollHandle,
+    pub(super) projects_scroll: ScrollHandle,
+    pub(super) menu_scroll: ScrollHandle,
+    pub(super) category_scroll: ScrollHandle,
     /// Carpeta del panel activo y el repositorio que la contiene.
     repository: Option<(PathBuf, PathBuf)>,
     pub(super) usage: Entity<UsageModel>,
@@ -251,6 +256,10 @@ impl Root {
             project_info: HashMap::new(),
             project_menu: None,
             new_tab_menu: None,
+            agents_scroll: ScrollHandle::new(),
+            projects_scroll: ScrollHandle::new(),
+            menu_scroll: ScrollHandle::new(),
+            category_scroll: ScrollHandle::new(),
             repository: None,
             github: github.clone(),
             repo: repo.clone(),
@@ -674,6 +683,8 @@ impl Root {
                         command,
                         link,
                     } => {
+                        root.menu_scroll.set_offset(Default::default());
+                        root.category_scroll.set_offset(Default::default());
                         root.terminal_menu = Some(TerminalMenu::new(
                             id,
                             *position,

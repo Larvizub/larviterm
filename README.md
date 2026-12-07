@@ -169,6 +169,9 @@ buscar y reemplazar, comentar, mover y duplicar líneas. Respeta codificación (
 o Latin-1), saltos de línea, permisos y enlaces, y guarda de forma atómica. Si un
 agente cambia el archivo se recarga solo; si tenías cambios sin guardar, eliges. No
 se puede cerrar ni salir perdiendo cambios sin que pregunte. Límite: 10 MB de texto.
+A la derecha, el mapa del código muestra el archivo en miniatura, con los colores de
+la sintaxis: pulsa o arrastra en él para moverte (se quita en Configuración →
+Apariencia). Si una línea no cabe, aparece también una barra horizontal.
 
 Las imágenes se ven en el mismo panel: PNG, JPEG, GIF y WebP (también animados),
 BMP, ICO, TIFF, SVG y otras, hasta 256 MB. Se ajustan al panel; ⌘+ y ⌘− (o ⌘ y la

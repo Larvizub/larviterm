@@ -21,6 +21,7 @@ pub mod prices;
 pub mod projects;
 pub mod pulls;
 pub mod repo_model;
+pub mod scrollbar;
 pub mod sessions;
 pub mod settings;
 pub mod text_area;

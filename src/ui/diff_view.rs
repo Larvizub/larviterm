@@ -12,6 +12,7 @@ use super::components::{Ellipsis, icon, icon_button};
 use super::controls::{Kind, button};
 use super::label::label;
 use super::repo_model::RepoModel;
+use super::scrollbar::with_scrollbar;
 use crate::assets::Icon;
 use crate::config::Settings;
 use crate::git::diff::{self, FileDiff, LineKind, Source};
@@ -591,11 +592,15 @@ impl Render for DiffView {
                 .text_color(hex(color))
                 .child(text)
                 .into_any_element(),
-            None => uniform_list("diff", self.rows.len(), cx.processor(Self::rows))
-                .track_scroll(self.scroll.clone())
-                .flex_1()
-                .min_h_0()
-                .into_any_element(),
+            None => with_scrollbar(
+                uniform_list("diff", self.rows.len(), cx.processor(Self::rows))
+                    .track_scroll(self.scroll.clone())
+                    .flex_1()
+                    .min_h_0(),
+                "diff-bar",
+                &self.scroll,
+            )
+            .into_any_element(),
         };
         div()
             .key_context("Diff")

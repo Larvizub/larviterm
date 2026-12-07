@@ -23,6 +23,7 @@ use super::input::{InputEvent, TextInput};
 use super::label::label;
 use super::limits::percent;
 use super::projects::OpenIn;
+use super::scrollbar::with_scrollbar;
 use crate::agents::{AgentKind, AgentState};
 use crate::assets::Icon;
 use crate::config::{self, Settings};
@@ -1051,11 +1052,15 @@ impl Render for SessionsPanel {
         let theme = cx.theme().clone();
         let body = match self.placeholder(&theme, cx) {
             Some(p) => p.into_any_element(),
-            None => list(self.list.clone(), cx.processor(Self::render_row))
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .into_any_element(),
+            None => with_scrollbar(
+                list(self.list.clone(), cx.processor(Self::render_row))
+                    .flex_1()
+                    .min_h_0()
+                    .w_full(),
+                "sessions-bar",
+                &self.list,
+            )
+            .into_any_element(),
         };
         div()
             .size_full()

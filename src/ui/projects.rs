@@ -12,6 +12,7 @@ use super::components::{Ellipsis, agent_badge, icon, icon_button, tip};
 use super::controls::{menu_item, menu_panel, menu_separator};
 use super::label::label;
 use super::palette::{Command, Entry, Palette};
+use super::scrollbar::scrollbar;
 use super::workspace::{ROOT_NAME, Root, Side};
 use crate::actions::AddProject;
 use crate::agents::AgentKind;
@@ -308,6 +309,7 @@ impl Root {
             .px(px(8.))
             .max_h(relative(0.4))
             .overflow_y_scroll()
+            .track_scroll(&self.projects_scroll)
             .rounded(px(8.))
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(tint))
             .on_drop(cx.listener(|r, paths: &ExternalPaths, _, cx| {
@@ -361,6 +363,7 @@ impl Root {
                         r.add_project_folders(std::slice::from_ref(&dir), cx)
                     }))
             }))
+            .child(scrollbar("projects-bar", &self.projects_scroll))
     }
 
     /// Fila de un proyecto: es también la de su espacio.

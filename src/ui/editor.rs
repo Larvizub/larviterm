@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Div, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
-    Point, ScrollWheelEvent, ShapedLine, SharedString, Subscription, Task, TextRun, UTF16Selection,
-    UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px, size,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight, Hitbox,
+    HitboxBehavior, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Subscription, Task,
+    TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px,
+    size,
 };
 
 use super::blink::Blink;
@@ -18,12 +19,13 @@ use super::controls::{Kind, button, field};
 use super::input::{InputEvent, TextInput};
 use super::label::label;
 use super::picture::{PictureEvent, PictureView};
+use super::scrollbar::{offset_at, thumb_span};
 use crate::actions::{
     Copy, DecreaseFont, Find, IncreaseFont, Paste, ResetFont, SaveFile, SelectAll, text,
 };
 use crate::assets::Icon;
 use crate::config::Settings;
-use crate::editor::buffer::{Buffer, Indent, Pos, char_width, pos, to_utf16};
+use crate::editor::buffer::{Buffer, Indent, Pos, char_width, pos, to_utf16, visual_col};
 use crate::editor::document::{self, Document, Encoding, Eol, LoadError, Stamp};
 use crate::editor::highlight::{Highlighter, Token};
 use crate::editor::picture::{self, Picture};
@@ -37,6 +39,17 @@ const DISK_CHECK: Duration = Duration::from_millis(1_200);
 const HIGHLIGHT_BUDGET: Duration = Duration::from_millis(5);
 /// Lo que se dibuja de una línea desmesurada.
 const MAX_SHOWN: usize = 6_000;
+/// Mapa del código: ancho, alto de cada línea, ancho de cada columna y margen
+/// a su izquierda. Cabe `MAP_COLUMNS` columnas.
+const MAP_WIDTH: f32 = 92.0;
+const MAP_LINE: f32 = 2.0;
+const MAP_COLUMN: f32 = 1.0;
+const MAP_PAD: f32 = 8.0;
+const MAP_COLUMNS: usize = 80;
+/// Sin este ancho no hay mapa: le quitaría demasiado sitio al texto.
+const MAP_MIN_EDITOR: f32 = 440.0;
+/// Hueco a la derecha para la barra vertical.
+const BAR_GUTTER: f32 = 12.0;
 const STATUS_HEIGHT: f32 = 24.0;
 
 pub enum EditorEvent {
@@ -86,6 +99,10 @@ enum Drag {
     Word(Pos, Pos),
     Line(usize),
     Scrollbar(f32),
+    /// Barra horizontal, agarrada a esa distancia de su borde izquierdo.
+    HScrollbar(f32),
+    /// Zona visible del mapa, agarrada a esa distancia de su borde de arriba.
+    Minimap(f32),
 }
 
 struct FindBar {
@@ -114,6 +131,9 @@ struct Geometry {
     line_height: Pixels,
     advance: Pixels,
     rows: Vec<Row>,
+    /// Hasta dónde llega el texto: después vienen el mapa y la barra.
+    text_right: Pixels,
+    map: Option<Bounds<Pixels>>,
 }
 
 pub struct EditorView {
@@ -128,6 +148,10 @@ pub struct EditorView {
     conflict: Option<Conflict>,
     scroll: Point<Pixels>,
     geometry: Geometry,
+    /// Columnas de la línea más ancha, y la revisión del texto en que se midió.
+    widest: Option<(u64, usize)>,
+    /// El ratón está sobre el mapa: su zona visible se aviva.
+    map_hover: bool,
     drag: Option<Drag>,
     find: Option<FindBar>,
     goto: Option<(Entity<TextInput>, Subscription)>,
@@ -164,6 +188,8 @@ impl EditorView {
             conflict: None,
             scroll: Point::default(),
             geometry: Geometry::default(),
+            widest: None,
+            map_hover: false,
             drag: None,
             find: None,
             goto: None,
@@ -336,6 +362,7 @@ impl EditorView {
                     let first = d.text.split('\n').next().unwrap_or_default();
                     let language = language::detect(&self.path, first);
                     let buffer = Buffer::new(&d.text, language);
+                    self.widest = None;
                     self.content = Content::Open(Box::new(Open {
                         highlighter: Highlighter::new(language, buffer.len()),
                         buffer,
@@ -725,6 +752,30 @@ impl EditorView {
             self.drag_to(event.position, cx);
             return;
         }
+        let at = event.position;
+        if self.geometry.map.is_some_and(|m| m.contains(&at)) {
+            // Fuera de la zona visible, salta para centrarla donde se pulsó.
+            let inside = self.map_slider().filter(|s| s.contains(&at));
+            if inside.is_none() {
+                self.map_jump(at.y);
+            }
+            let grab = self.map_slider().map_or(px(0.), |s| at.y - s.top());
+            self.drag = Some(Drag::Minimap(grab.into()));
+            return cx.notify();
+        }
+        if let Some((track, thumb)) = self.hbar()
+            && at.y >= track.top() - px(4.)
+            && at.x >= track.left()
+        {
+            let grab = if thumb.contains(&at) {
+                at.x - thumb.left()
+            } else {
+                thumb.size.width / 2.
+            };
+            self.drag = Some(Drag::HScrollbar(grab.into()));
+            self.drag_to(at, cx);
+            return;
+        }
         let Some(p) = self.position_at(event.position) else {
             return;
         };
@@ -751,16 +802,36 @@ impl EditorView {
 
     fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(drag) = self.drag else { return };
-        if let Drag::Scrollbar(offset) = drag {
-            let (view, total) = self.heights();
-            let bounds = self.geometry.bounds;
-            if let Some(thumb) = self.thumb() {
-                let room = f32::from(view - thumb.size.height).max(1.0);
-                let y = f32::from(at.y - bounds.top()) - offset;
-                self.scroll.y = (total - view) * (y / room).clamp(0.0, 1.0);
-                self.clamp_scroll();
+        match drag {
+            Drag::Scrollbar(offset) => {
+                let (view, total) = self.heights();
+                let bounds = self.geometry.bounds;
+                if let Some(thumb) = self.thumb() {
+                    let room = f32::from(view - thumb.size.height).max(1.0);
+                    let y = f32::from(at.y - bounds.top()) - offset;
+                    self.scroll.y = (total - view) * (y / room).clamp(0.0, 1.0);
+                    self.clamp_scroll();
+                }
+                return cx.notify();
             }
-            return cx.notify();
+            Drag::HScrollbar(grab) => {
+                if let Some((track, thumb)) = self.hbar() {
+                    let (room, widest) = self.widths();
+                    let x = f32::from(at.x - track.left()) - grab;
+                    let (track, len) = (track.size.width.into(), thumb.size.width.into());
+                    self.scroll.x = px(offset_at(track, len, (widest - room).into(), x));
+                    self.clamp_scroll();
+                }
+                return cx.notify();
+            }
+            Drag::Minimap(grab) => {
+                if let Some(map) = self.geometry.map {
+                    self.scroll.y = self.map_scroll_for(at.y - map.top() - px(grab));
+                    self.clamp_scroll();
+                }
+                return cx.notify();
+            }
+            _ => {}
         }
         let Some(p) = self.position_at(at) else {
             return;
@@ -778,7 +849,7 @@ impl EditorView {
                 }
             }
             Drag::Line(anchor) => select_lines(b, anchor, p.line),
-            Drag::Scrollbar(_) => {}
+            Drag::Scrollbar(_) | Drag::HScrollbar(_) | Drag::Minimap(_) => {}
         }
         // Arrastrar fuera desplaza.
         self.reveal = true;
@@ -819,15 +890,103 @@ impl EditorView {
 
     fn clamp_scroll(&mut self) {
         let (view, total) = self.heights();
-        let widest = self
-            .geometry
+        let (room, widest) = self.widths();
+        self.scroll.y = self.scroll.y.min(total - view).max(px(0.));
+        self.scroll.x = self.scroll.x.min(widest - room).max(px(0.));
+    }
+
+    /// Ancho visible del texto y ancho de la línea más larga del archivo.
+    fn widths(&self) -> (Pixels, Pixels) {
+        let g = &self.geometry;
+        let room = g.text_right - g.left - px(24.);
+        let shaped = g
             .rows
             .iter()
             .map(|r| r.text.width)
             .fold(px(0.), Pixels::max);
-        let room = self.geometry.bounds.right() - self.geometry.left - px(24.);
-        self.scroll.y = self.scroll.y.min(total - view).max(px(0.));
-        self.scroll.x = self.scroll.x.min(widest - room).max(px(0.));
+        let measured = g.advance * self.widest.map_or(0, |w| w.1) as f32;
+        (room, shaped.max(measured))
+    }
+
+    /// Carril y barra horizontales, si alguna línea no cabe.
+    fn hbar(&self) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+        let g = &self.geometry;
+        let (room, widest) = self.widths();
+        if room <= px(0.) {
+            return None;
+        }
+        let track = Bounds::from_corners(
+            point(g.left, g.bounds.bottom() - px(9.)),
+            point(g.text_right - px(4.), g.bounds.bottom() - px(3.)),
+        );
+        let (start, len) = thumb_span(
+            track.size.width.into(),
+            room.into(),
+            (widest - room).into(),
+            self.scroll.x.into(),
+        )?;
+        let thumb = Bounds::new(
+            point(track.left() + px(start), track.top()),
+            size(px(len), track.size.height),
+        );
+        Some((track, thumb))
+    }
+
+    /// El mapa, su escala (alto en el mapa por cada píxel del texto) y cuánto
+    /// se ha desplazado él mismo: si el archivo no cabe, avanza con el texto.
+    fn map_scale(&self) -> Option<(Bounds<Pixels>, f32, Pixels)> {
+        let map = self.geometry.map?;
+        let line_height = self.geometry.line_height;
+        if line_height <= px(0.) {
+            return None;
+        }
+        let scale = MAP_LINE / f32::from(line_height);
+        let (view, total) = self.heights();
+        let max = total - view;
+        let content = total * scale;
+        let moved = if content > map.size.height && max > px(0.) {
+            (content - map.size.height) * (self.scroll.y / max).clamp(0.0, 1.0)
+        } else {
+            px(0.)
+        };
+        Some((map, scale, moved))
+    }
+
+    /// La zona del mapa que se ve en el editor.
+    fn map_slider(&self) -> Option<Bounds<Pixels>> {
+        let (map, scale, moved) = self.map_scale()?;
+        let (view, _) = self.heights();
+        Some(Bounds::new(
+            point(map.left(), map.top() + self.scroll.y * scale - moved),
+            size(map.size.width, view * scale),
+        ))
+    }
+
+    /// El desplazamiento que deja la zona visible del mapa a `top` de su borde.
+    fn map_scroll_for(&self, top: Pixels) -> Pixels {
+        let Some((map, scale, _)) = self.map_scale() else {
+            return self.scroll.y;
+        };
+        let (view, total) = self.heights();
+        let max = (total - view).max(px(0.));
+        let room = map.size.height - view * scale;
+        if total * scale > map.size.height && room > px(0.) {
+            // El mapa también se mueve: la zona recorre todo su alto.
+            max * (top / room).clamp(0.0, 1.0)
+        } else {
+            (top / scale).clamp(px(0.), max)
+        }
+    }
+
+    /// Lleva la zona visible del mapa a la altura `y`, centrada: queda bajo el
+    /// puntero, lista para seguir arrastrándola.
+    fn map_jump(&mut self, y: Pixels) {
+        let Some(map) = self.geometry.map else { return };
+        let Some(slider) = self.map_slider() else {
+            return;
+        };
+        self.scroll.y = self.map_scroll_for(y - map.top() - slider.size.height / 2.);
+        self.clamp_scroll();
     }
 
     fn thumb(&self) -> Option<Bounds<Pixels>> {
@@ -1042,6 +1201,7 @@ impl EditorView {
     ) -> Frame {
         let theme = cx.theme().clone();
         let settings = Settings::get(cx);
+        let minimap = settings.config.editor.minimap;
         let font = terminal_font(settings);
         let font_size = px(settings.font_size);
         let line_height = px((settings.font_size * settings.config.font.line_height).round());
@@ -1091,6 +1251,14 @@ impl EditorView {
         self.geometry.left = bounds.left() + gutter;
         self.geometry.line_height = line_height;
         self.geometry.advance = advance;
+        self.geometry.map = (minimap && bounds.size.width >= px(MAP_MIN_EDITOR)).then(|| {
+            Bounds::from_corners(
+                point(bounds.right() - px(BAR_GUTTER + MAP_WIDTH), bounds.top()),
+                point(bounds.right() - px(BAR_GUTTER), bounds.bottom()),
+            )
+        });
+        self.geometry.text_right = self.geometry.map.map_or(bounds.right(), |m| m.left());
+        self.measure_widest();
         if reveal {
             self.scroll_to_cursor();
         }
@@ -1105,6 +1273,7 @@ impl EditorView {
         let (sel, head) = (b.sel, b.head());
         let colors = Palette::new(&theme);
         let left = self.geometry.left;
+        let text_right = self.geometry.text_right;
         let scroll_x = self.scroll.x;
         // El par de corchetes del cursor: sus corchetes y la guía de su bloque
         // llevan el color de su profundidad.
@@ -1152,9 +1321,9 @@ impl EditorView {
 
             if line == head.line && sel.is_empty() && focused {
                 frame.back.push(fill(
-                    Bounds::new(
+                    Bounds::from_corners(
                         point(bounds.left(), top),
-                        size(bounds.size.width, line_height),
+                        point(text_right, top + line_height),
                     ),
                     theme.wash(0.05),
                 ));
@@ -1278,15 +1447,72 @@ impl EditorView {
                 shown,
             });
         }
+        // El mapa: cada palabra, un bloque del color de su sintaxis.
+        if let Some((map, _, moved)) = self.map_scale() {
+            let first = (moved / px(MAP_LINE)) as usize;
+            let shown = (map.size.height / px(MAP_LINE)) as usize + 2;
+            let x0 = map.left() + px(MAP_PAD);
+            for line in first..(first + shown).min(count) {
+                let y = map.top() + px(MAP_LINE) * line as f32 - moved;
+                let spans = o.highlighter.spans(line);
+                for (a, z, token) in map_runs(b.line(line), spans, tab, MAP_COLUMNS) {
+                    let color = token.map_or(colors.text, |t| colors.color(t));
+                    frame.map.push(fill(
+                        Bounds::new(
+                            point(x0 + px(MAP_COLUMN * a as f32), y),
+                            size(px(MAP_COLUMN * (z - a) as f32), px(MAP_LINE * 0.75)),
+                        ),
+                        color.opacity(0.6),
+                    ));
+                }
+            }
+        }
         self.geometry.rows = rows;
         if reveal && self.reveal_column() {
             // La columna solo se sabe tras preparar la línea.
             cx.notify();
         }
         frame.thumb = self.thumb().map(|t| fill(t, theme.wash(0.22)));
-        frame.text_bounds =
-            Bounds::from_corners(point(left - px(4.), bounds.top()), bounds.bottom_right());
+        frame.hthumb = self.hbar().map(|(_, t)| fill(t, theme.wash(0.22)));
+        let lively = self.map_hover || matches!(self.drag, Some(Drag::Minimap(_)));
+        frame.slider = self
+            .map_slider()
+            .map(|s| fill(s, theme.wash(if lively { 0.12 } else { 0.06 })));
+        // Sobre el mapa y las barras, la flecha en lugar del cursor de texto.
+        let vbar = self.thumb().map(|_| {
+            Bounds::from_corners(
+                point(bounds.right() - px(BAR_GUTTER), bounds.top()),
+                bounds.bottom_right(),
+            )
+        });
+        let hbar = self.hbar().map(|(track, _)| {
+            Bounds::from_corners(
+                point(track.left(), track.top() - px(4.)),
+                track.bottom_right(),
+            )
+        });
+        frame.arrows = [self.geometry.map, vbar, hbar]
+            .into_iter()
+            .flatten()
+            .map(|b| window.insert_hitbox(b, HitboxBehavior::Normal))
+            .collect();
+        frame.text_bounds = Bounds::from_corners(
+            point(left - px(4.), bounds.top()),
+            point(text_right, bounds.bottom()),
+        );
         frame
+    }
+
+    /// Mide la línea más ancha cuando cambia el texto.
+    fn measure_widest(&mut self) {
+        let Some(o) = self.open() else { return };
+        let revision = o.buffer.revision;
+        if self.widest.is_some_and(|w| w.0 == revision) {
+            return;
+        }
+        let tab = o.buffer.indent.width();
+        let widest = o.buffer.lines().iter().map(|l| columns(l, tab)).max();
+        self.widest = Some((revision, widest.unwrap_or(0)));
     }
 
     fn scroll_to_cursor(&mut self) {
@@ -1323,7 +1549,7 @@ impl EditorView {
             return false;
         };
         let x = row.text.x_for_index(row.shown.to_shown(head.col));
-        let room = g.bounds.right() - g.left - px(28.);
+        let room = g.text_right - g.left - px(28.);
         let before = self.scroll.x;
         let after = if x < before + px(16.) {
             (x - px(48.)).max(px(0.))
@@ -1681,6 +1907,51 @@ fn indent_level(b: &Buffer, line: usize, tab: usize) -> usize {
 }
 
 /// Color de un par de corchetes según cuántos lo rodean; se repite en ciclo.
+/// Columnas que ocupa una línea al dibujarla (como mucho, lo que se dibuja).
+fn columns(line: &str, tab: usize) -> usize {
+    let mut end = line.len().min(MAX_SHOWN);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    let line = &line[..end];
+    if line.is_ascii() && !line.contains('\t') {
+        line.len()
+    } else {
+        visual_col(line, tab)
+    }
+}
+
+/// Tramos de una línea en el mapa: columnas `[desde, hasta)` con texto y su
+/// clase de sintaxis. Los espacios separan tramos; no pasa de `limit` columnas.
+fn map_runs(
+    line: &str,
+    spans: &[(Range<usize>, Token)],
+    tab: usize,
+    limit: usize,
+) -> Vec<(usize, usize, Option<Token>)> {
+    let mut out: Vec<(usize, usize, Option<Token>)> = Vec::new();
+    let (mut col, mut k) = (0, 0);
+    for (i, c) in line.char_indices() {
+        if col >= limit {
+            break;
+        }
+        while k < spans.len() && spans[k].0.end <= i {
+            k += 1;
+        }
+        let token = spans.get(k).filter(|(r, _)| r.start <= i).map(|(_, t)| *t);
+        let width = char_width(c, col, tab);
+        if !c.is_whitespace() && width > 0 {
+            let end = (col + width).min(limit);
+            match out.last_mut() {
+                Some(last) if last.1 == col && last.2 == token => last.1 = end,
+                _ => out.push((col, end, token)),
+            }
+        }
+        col += width;
+    }
+    out
+}
+
 fn pair_color(theme: &Theme, depth: usize) -> u32 {
     // Amarillo, magenta, azul y cian del tema.
     const CYCLE: [usize; 4] = [3, 5, 4, 6];
@@ -1696,6 +1967,10 @@ struct Frame {
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
     cursor: Option<(Bounds<Pixels>, bool)>,
     thumb: Option<PaintQuad>,
+    hthumb: Option<PaintQuad>,
+    map: Vec<PaintQuad>,
+    slider: Option<PaintQuad>,
+    arrows: Vec<Hitbox>,
     text_bounds: Bounds<Pixels>,
     line_height: Pixels,
 }
@@ -2088,6 +2363,11 @@ fn paint(
     window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
         if phase.bubble() {
             dragging.update(cx, |v, cx| {
+                let over = v.geometry.map.is_some_and(|m| m.contains(&e.position));
+                if over != v.map_hover {
+                    v.map_hover = over;
+                    cx.notify();
+                }
                 if v.drag.is_none() {
                     return;
                 }
@@ -2141,8 +2421,17 @@ fn paint(
                 }
             },
         );
-        if let Some(thumb) = frame.thumb {
+        for q in frame.map {
+            window.paint_quad(q);
+        }
+        if let Some(slider) = frame.slider {
+            window.paint_quad(slider);
+        }
+        for thumb in frame.thumb.into_iter().chain(frame.hthumb) {
             window.paint_quad(thumb.corner_radii(px(3.)));
+        }
+        for hitbox in &frame.arrows {
+            window.set_cursor_style(CursorStyle::Arrow, hitbox);
         }
     });
 }
@@ -2150,6 +2439,43 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_runs_split_words_and_follow_the_syntax() {
+        let spans = [(0..2, Token::Keyword), (8..14, Token::String)];
+        // «fn main "hola"»: la palabra clave, el nombre sin clase y la cadena.
+        assert_eq!(
+            map_runs("fn main \"hola\"", &spans, 4, 80),
+            vec![
+                (0, 2, Some(Token::Keyword)),
+                (3, 7, None),
+                (8, 14, Some(Token::String)),
+            ]
+        );
+        // Dentro de una palabra, cada clase es un tramo.
+        let spans = [(0..3, Token::Function)];
+        assert_eq!(
+            map_runs("abc()", &spans, 4, 80),
+            vec![(0, 3, Some(Token::Function)), (3, 5, None)]
+        );
+        // Los tabuladores cuentan su ancho; los espacios no se dibujan.
+        assert_eq!(
+            map_runs("\tx  y", &[], 4, 80),
+            vec![(4, 5, None), (7, 8, None)]
+        );
+        // No pasa del límite.
+        assert_eq!(map_runs(&"a".repeat(200), &[], 4, 80), vec![(0, 80, None)]);
+        assert!(map_runs("   ", &[], 4, 80).is_empty());
+    }
+
+    #[test]
+    fn columns_count_tabs_and_wide_characters() {
+        assert_eq!(columns("abc", 4), 3);
+        assert_eq!(columns("\tab", 4), 6);
+        assert_eq!(columns("año", 4), 3);
+        assert_eq!(columns("日本", 4), 4);
+        assert_eq!(columns(&"x".repeat(MAX_SHOWN * 2), 4), MAX_SHOWN);
+    }
 
     #[test]
     fn tabs_expand_and_map_both_ways() {

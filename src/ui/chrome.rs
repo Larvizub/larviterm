@@ -16,6 +16,7 @@ use super::label::label;
 use super::limits::{
     context_text, level, meter, now_ms, percent, session_note, stale_note, tooltip_lines, week_note,
 };
+use super::scrollbar::scrollbar;
 use super::settings::Section;
 use super::updates::Phase;
 use super::workspace::{GAP, Overlay, ROOT_NAME, Root, Side};
@@ -192,6 +193,7 @@ impl Root {
                     .gap(px(2.))
                     .px(px(8.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.agents_scroll)
                     .children(agent_rows)
                     .when(agents.is_empty(), |d| {
                         d.child(
@@ -202,7 +204,8 @@ impl Root {
                                 .text_color(hex(theme.faint))
                                 .child("Abre Claude, Codex u otro agente en un panel y aparecerá aquí."),
                         )
-                    }),
+                    })
+                    .child(scrollbar("agents-bar", &self.agents_scroll)),
             )
             .children(self.render_update(&theme, cx))
             .child(self.render_usage(&theme, cx))

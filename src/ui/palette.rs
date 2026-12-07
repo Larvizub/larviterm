@@ -10,6 +10,7 @@ use gpui::{
 use super::components::{Ellipsis, icon};
 use super::input::{InputEvent, TextInput};
 use super::label::label;
+use super::scrollbar::scrollbar;
 use crate::agents::AgentKind;
 use crate::assets::Icon;
 use crate::config::Settings;
@@ -330,6 +331,7 @@ impl Render for Palette {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(list)
+                    .child(scrollbar("results-bar", &self.scroll))
                     .when(empty, |d| {
                         d.child(
                             div()

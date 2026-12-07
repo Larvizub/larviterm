@@ -16,6 +16,7 @@ pub struct Config {
     pub font: FontConfig,
     pub window: WindowConfig,
     pub terminal: TerminalConfig,
+    pub editor: EditorConfig,
     pub agents: AgentsConfig,
     pub git: GitConfig,
     pub updates: UpdatesConfig,
@@ -51,6 +52,19 @@ pub struct TerminalConfig {
     pub option_as_meta: bool,
     pub copy_on_select: bool,
     pub shell_integration: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditorConfig {
+    /// Mapa del código junto al texto, para verlo entero y moverse por él.
+    pub minimap: bool,
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        Self { minimap: true }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -118,6 +132,7 @@ impl Default for Config {
             font: FontConfig::default(),
             window: WindowConfig::default(),
             terminal: TerminalConfig::default(),
+            editor: EditorConfig::default(),
             agents: AgentsConfig::default(),
             git: GitConfig::default(),
             updates: UpdatesConfig::default(),
@@ -206,6 +221,9 @@ cursor_blink = true
 option_as_meta = false   # true rompe @, #, € y similares en teclados en español
 copy_on_select = false
 shell_integration = true
+
+[editor]
+minimap = true          # mapa del código a la derecha de los archivos abiertos
 
 [agents]
 track_usage = true      # leer los registros locales para las estadísticas

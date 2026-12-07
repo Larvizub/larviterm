@@ -13,6 +13,7 @@ use gpui::{
 
 use super::blink::Blink;
 use super::edit::EditBuffer;
+use super::scrollbar::scrollbar;
 use crate::actions::text;
 use crate::theme::{ActiveTheme, alpha, hex};
 
@@ -396,6 +397,7 @@ impl Render for TextArea {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .child(AreaElement { area: cx.entity() })
+            .child(scrollbar("text-area-bar", &self.scroll))
     }
 }
 

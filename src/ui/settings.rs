@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, KeyDownEvent, PromptLevel, SharedString, Stateful, Window, div, prelude::*, px,
+    FontWeight, KeyDownEvent, PromptLevel, ScrollHandle, SharedString, Stateful, Window, div,
+    prelude::*, px,
 };
 
 use super::commands::{CommandsModel, CommandsPage, PageEvent};
@@ -13,6 +14,7 @@ use super::controls::{Kind, button, field, picker, segment, segmented, toggle};
 use super::github_model::{GithubModel, LoginState};
 use super::input::{InputEvent, TextInput};
 use super::prices::{PricesEvent, PricesPage};
+use super::scrollbar::scrollbar;
 use super::updates::{Phase, Updater};
 use crate::agents::AgentKind;
 use crate::assets::Icon;
@@ -110,6 +112,7 @@ pub struct SettingsView {
     installed: Vec<AgentKind>,
     updater: Entity<Updater>,
     error: Option<SharedString>,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -192,10 +195,14 @@ impl SettingsView {
             installed,
             updater,
             error: None,
+            scroll: ScrollHandle::new(),
         }
     }
 
     pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
+        if self.section != section {
+            self.scroll.set_offset(Default::default());
+        }
         self.section = section;
         cx.notify();
     }
@@ -439,6 +446,12 @@ impl SettingsView {
                 "Ligaduras",
                 "Une símbolos como => o != si la fuente las tiene.",
                 self.switch("font.ligatures", c.font.ligatures, theme, cx),
+                theme,
+            ))
+            .child(row(
+                "Mapa del código",
+                "Una vista en miniatura del archivo junto al editor. Pulsa o arrastra en ella para moverte.",
+                self.switch("editor.minimap", c.editor.minimap, theme, cx),
                 theme,
             ))
             .child(row(
@@ -1377,9 +1390,11 @@ impl Render for SettingsView {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
                             .px(px(24.))
                             .pb(px(24.))
-                            .child(div().max_w(px(720.)).child(content)),
+                            .child(div().max_w(px(720.)).child(content))
+                            .child(scrollbar("settings-bar", &self.scroll)),
                     ),
             )
     }

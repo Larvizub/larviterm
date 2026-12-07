@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, PathBuilder,
-    PromptLevel, SharedString, Subscription, UniformListScrollHandle, Window, canvas, div, point,
-    prelude::*, px, uniform_list,
+    PromptLevel, ScrollHandle, SharedString, Subscription, UniformListScrollHandle, Window, canvas,
+    div, point, prelude::*, px, uniform_list,
 };
 
 use super::components::{Ellipsis, agent_badge, icon, icon_button, short_path, tip};
@@ -21,6 +21,7 @@ use super::github_model::GithubModel;
 use super::label::label;
 use super::pr_form::{PrForm, PrFormEvent};
 use super::repo_model::{RepoEvent, RepoModel};
+use super::scrollbar::{scrollbar, with_scrollbar};
 use super::text_area::{AreaEvent, TextArea};
 use crate::agents::AgentKind;
 use crate::assets::Icon;
@@ -94,6 +95,7 @@ pub struct ChangesPanel {
     rows_revision: Option<u64>,
     files_scroll: UniformListScrollHandle,
     history_scroll: UniformListScrollHandle,
+    error_scroll: ScrollHandle,
 }
 
 impl EventEmitter<ChangesEvent> for ChangesPanel {}
@@ -156,6 +158,7 @@ impl ChangesPanel {
             rows_revision: None,
             files_scroll: UniformListScrollHandle::new(),
             history_scroll: UniformListScrollHandle::new(),
+            error_scroll: ScrollHandle::new(),
         };
         panel.switch_repo(cx);
         panel.find_writers(cx);
@@ -1314,10 +1317,12 @@ impl ChangesPanel {
                             .id("error-output")
                             .max_h(px(180.))
                             .overflow_y_scroll()
+                            .track_scroll(&self.error_scroll)
                             .font_family(Settings::get(cx).font_family.clone())
                             .text_size(px(11.))
                             .text_color(hex(theme.text))
-                            .child(e.output.clone()),
+                            .child(e.output.clone())
+                            .child(scrollbar("error-bar", &self.error_scroll)),
                     )
                 }),
         )
@@ -1888,17 +1893,25 @@ impl Render for ChangesPanel {
         };
         let list: AnyElement = match self.tab {
             Tab::Changes if self.rows.is_empty() => empty("No hay cambios pendientes."),
-            Tab::Changes => uniform_list("files", self.rows.len(), cx.processor(Self::file_rows))
-                .track_scroll(self.files_scroll.clone())
-                .flex_1()
-                .min_h_0()
-                .into_any_element(),
+            Tab::Changes => with_scrollbar(
+                uniform_list("files", self.rows.len(), cx.processor(Self::file_rows))
+                    .track_scroll(self.files_scroll.clone())
+                    .flex_1()
+                    .min_h_0(),
+                "files-bar",
+                &self.files_scroll,
+            )
+            .into_any_element(),
             Tab::History if commits == 0 => empty("Todavía no hay commits."),
-            Tab::History => uniform_list("history", commits, cx.processor(Self::history_rows))
-                .track_scroll(self.history_scroll.clone())
-                .flex_1()
-                .min_h_0()
-                .into_any_element(),
+            Tab::History => with_scrollbar(
+                uniform_list("history", commits, cx.processor(Self::history_rows))
+                    .track_scroll(self.history_scroll.clone())
+                    .flex_1()
+                    .min_h_0(),
+                "history-bar",
+                &self.history_scroll,
+            )
+            .into_any_element(),
         };
         panel
             .children(self.operation_banner(&s, cx))

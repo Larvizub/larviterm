@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, Hsla, SharedString, Window, div,
-    prelude::*, px, relative,
+    AnyElement, App, Context, Div, Entity, EventEmitter, Hsla, ScrollHandle, SharedString, Window,
+    div, prelude::*, px, relative,
 };
 
 use super::components::{
@@ -13,6 +13,7 @@ use super::components::{
 };
 use super::controls::{segment, segmented};
 use super::label::label;
+use super::scrollbar::scrollbar;
 use crate::agents::AgentKind;
 use crate::assets::Icon;
 use crate::theme::{ActiveTheme, Theme, hex};
@@ -107,6 +108,7 @@ pub struct Dashboard {
     metric: Metric,
     /// Agentes instalados: tienen su filtro aunque aún no haya datos.
     installed: Vec<AgentKind>,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<DashboardEvent> for Dashboard {}
@@ -122,6 +124,7 @@ impl Dashboard {
             usage,
             metric: Metric::Cost,
             installed,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -896,9 +899,11 @@ impl Render for Dashboard {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .px(px(20.))
                     .pb(px(20.))
-                    .child(body),
+                    .child(body)
+                    .child(scrollbar("stats-bar", &self.scroll)),
             )
     }
 }

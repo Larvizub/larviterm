@@ -16,6 +16,7 @@ use super::components::{Ellipsis, icon, icon_button, tip};
 use super::controls::{Kind, button, field, menu, menu_row, menu_separator};
 use super::input::{InputEvent, TextInput};
 use super::label::label;
+use super::scrollbar::scrollbar;
 use super::text_area::{AreaEvent, TextArea};
 use crate::agents::AgentState;
 use crate::assets::Icon;
@@ -191,6 +192,7 @@ pub struct ManualView {
     reason: Entity<TextInput>,
     scroll: ScrollHandle,
     review_scroll: ScrollHandle,
+    model_scroll: ScrollHandle,
     listener: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -254,6 +256,7 @@ impl ManualView {
             reason,
             scroll: ScrollHandle::new(),
             review_scroll: ScrollHandle::new(),
+            model_scroll: ScrollHandle::new(),
             listener: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -1333,6 +1336,7 @@ impl ManualView {
                             })
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.model_menu = !v.model_menu;
+                                v.model_scroll.set_offset(Default::default());
                                 cx.notify();
                             })),
                     )
@@ -1403,6 +1407,8 @@ impl ManualView {
             .max_h(px(360.))
             .id("manual-model-list")
             .overflow_y_scroll()
+            .track_scroll(&self.model_scroll)
+            .child(scrollbar("manual-model-bar", &self.model_scroll))
             .on_mouse_down_out(cx.listener(|v, _, _, cx| {
                 v.model_menu = false;
                 cx.notify();
@@ -1523,6 +1529,7 @@ impl ManualView {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .child(scrollbar("manual-conversation-bar", &self.scroll))
             .child(
                 div()
                     .flex()
@@ -2005,6 +2012,7 @@ impl ManualView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.review_scroll)
+                    .child(scrollbar("manual-review-bar", &self.review_scroll))
                     .child(
                         div()
                             .flex()

@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, Focusable,
     FontWeight, Hsla, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point,
-    PromptLevel, SharedString, Stateful, Subscription, Window, anchored, deferred, div, list,
-    prelude::*, px,
+    PromptLevel, ScrollHandle, SharedString, Stateful, Subscription, Window, anchored, deferred,
+    div, list, prelude::*, px,
 };
 
 use super::components::{Ellipsis, agent_badge, dot, icon, icon_button, tip};
@@ -25,6 +25,7 @@ use super::input::{InputEvent, TextInput};
 use super::label::label;
 use super::pr_form::{PrForm, PrFormEvent};
 use super::repo_model::RepoModel;
+use super::scrollbar::{scrollbar, with_scrollbar};
 use super::text_area::{AreaEvent, TextArea};
 use crate::agents::AgentKind;
 use crate::assets::Icon;
@@ -162,6 +163,7 @@ pub struct PullsPanel {
     /// Mostrar este en cuanto llegue la lista.
     reveal: Option<u64>,
     list: ListState,
+    error_scroll: ScrollHandle,
 }
 
 impl EventEmitter<PullsEvent> for PullsPanel {}
@@ -219,6 +221,7 @@ impl PullsPanel {
             catch_up: None,
             reveal: None,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
+            error_scroll: ScrollHandle::new(),
         };
         panel.find_reviewers(cx);
         panel
@@ -2148,10 +2151,12 @@ impl PullsPanel {
                             .id("pulls-error-output")
                             .max_h(px(160.))
                             .overflow_y_scroll()
+                            .track_scroll(&self.error_scroll)
                             .font_family(crate::config::Settings::get(cx).font_family.clone())
                             .text_size(px(11.))
                             .text_color(hex(theme.text))
-                            .child(e.output.clone()),
+                            .child(e.output.clone())
+                            .child(scrollbar("pulls-error-bar", &self.error_scroll)),
                     )
                 }),
         )
@@ -2198,11 +2203,15 @@ impl Render for PullsPanel {
         let ready = placeholder.is_none() || self.current().items.is_some();
         let body = match placeholder {
             Some(p) => p.into_any_element(),
-            None => list(self.list.clone(), cx.processor(Self::render_row))
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .into_any_element(),
+            None => with_scrollbar(
+                list(self.list.clone(), cx.processor(Self::render_row))
+                    .flex_1()
+                    .min_h_0()
+                    .w_full(),
+                "pulls-bar",
+                &self.list,
+            )
+            .into_any_element(),
         };
         div()
             .size_full()

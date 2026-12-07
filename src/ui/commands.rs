@@ -17,6 +17,7 @@ use super::controls::{
 use super::input::{InputEvent, TextInput};
 use super::label::label;
 use super::palette::{self, Palette};
+use super::scrollbar::scrollbar;
 use super::settings::Section;
 use super::text_area::{AreaEvent, TextArea};
 use super::workspace::Root;
@@ -672,6 +673,9 @@ impl Root {
         menu.pending += 1;
         let pending = menu.pending;
         if menu.category.is_none() || now {
+            if menu.category != category {
+                self.category_scroll.set_offset(Default::default());
+            }
             menu.category = category;
             menu.at = at;
             return cx.notify();
@@ -682,6 +686,9 @@ impl Root {
                 if let Some(menu) = &mut r.terminal_menu
                     && menu.pending == pending
                 {
+                    if menu.category != category {
+                        r.category_scroll.set_offset(Default::default());
+                    }
                     menu.category = category;
                     menu.at = at;
                     cx.notify();
@@ -850,7 +857,9 @@ impl Root {
             .w(px(MENU_WIDTH))
             .max_h(px(shown))
             .overflow_y_scroll()
-            .children(items);
+            .track_scroll(&self.menu_scroll)
+            .children(items)
+            .child(scrollbar("terminal-menu-bar", &self.menu_scroll));
 
         // --- Comandos de la categoría
         let list = menu.category.as_ref().map(|category| {
@@ -887,7 +896,9 @@ impl Root {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
+                        .track_scroll(&self.category_scroll)
                         .children(rows)
+                        .child(scrollbar("category-bar", &self.category_scroll))
                         .on_hover(cx.listener(|r, on: &bool, _, _| {
                             if *on {
                                 r.keep_category();

@@ -17,6 +17,7 @@ use super::components::{Ellipsis, icon, icon_button, short_path};
 use super::controls::{field, menu_item, menu_panel, menu_separator};
 use super::input::{InputEvent, TextInput};
 use super::label::label;
+use super::scrollbar::with_scrollbar;
 use crate::assets::Icon;
 use crate::files::kind::{self, Tint};
 use crate::files::marks::{Mark, Marks};
@@ -1058,14 +1059,18 @@ impl Render for FilesPanel {
                 .text_color(hex(theme.muted))
                 .child(text)
                 .into_any_element(),
-            None => uniform_list(
-                "file-rows",
-                self.lines.len(),
-                cx.processor(Self::render_lines),
+            None => with_scrollbar(
+                uniform_list(
+                    "file-rows",
+                    self.lines.len(),
+                    cx.processor(Self::render_lines),
+                )
+                .track_scroll(self.scroll.clone())
+                .flex_1()
+                .min_h_0(),
+                "file-rows-bar",
+                &self.scroll,
             )
-            .track_scroll(self.scroll.clone())
-            .flex_1()
-            .min_h_0()
             .into_any_element(),
         };
         div()
