@@ -1,5 +1,9 @@
 # Registro de cambios
 
+## 0.15.0
+
+- Las pestañas cambian de orden arrastrándolas: la que sueltas sobre otra ocupa su sitio, y la que estabas viendo sigue activa. Mientras la arrastras, una copia sigue al puntero y la de debajo se tiñe. El nuevo orden se guarda con la sesión.
+
 ## 0.14.0
 
 - Las imágenes se ven en el mismo panel del editor: PNG, JPEG, GIF y WebP (también animados), BMP, ICO, TIFF, SVG y otras, hasta 256 MB. Se ajustan al panel; ⌘+ y ⌘− (o ⌘ y la rueda) las amplían, el doble clic pasa al tamaño real y se mueven arrastrando. ⌘C copia la imagen y, si un agente la cambia, se recarga sola. Las SVG tienen «Ver el código» para editarlas. HEIC, AVIF y otras que no se saben leer se abren con su aplicación.
