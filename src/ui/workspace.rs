@@ -86,6 +86,23 @@ impl Workspace {
     pub fn panes(&self) -> Vec<PaneId> {
         self.tabs.iter().flat_map(|t| t.root.panes()).collect()
     }
+
+    /// Pone la pestaña `moved` en el sitio de `target`, sin cambiar cuál está
+    /// activa. Devuelve si cambió el orden.
+    pub fn move_tab(&mut self, moved: u64, target: u64) -> bool {
+        let find = |id| self.tabs.iter().position(|t| t.id == id);
+        let (Some(from), Some(to)) = (find(moved), find(target)) else {
+            return false;
+        };
+        if from == to {
+            return false;
+        }
+        let active = self.tabs[self.active].id;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.tabs.iter().position(|t| t.id == active).unwrap_or(0);
+        true
+    }
 }
 
 struct PaneEntry {
@@ -1441,6 +1458,20 @@ impl Root {
             },
             cx,
         );
+    }
+
+    /// Suelta una pestaña arrastrada sobre otra del espacio activo.
+    pub(super) fn move_tab(
+        &mut self,
+        moved: u64,
+        target: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspaces[self.active].move_tab(moved, target) {
+            self.changed(cx);
+        }
+        self.focus_active(window, cx);
     }
 
     pub(super) fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -3254,5 +3285,59 @@ fn installed_agents() -> Vec<AgentKind> {
             .into_iter()
             .filter(|k| paths.iter().any(|p| p.join(k.id_command()).is_file()))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn space(ids: &[u64], active: usize) -> Workspace {
+        Workspace {
+            id: 0,
+            name: String::new(),
+            project: None,
+            tabs: ids
+                .iter()
+                .map(|&id| Tab {
+                    id,
+                    root: Node::leaf(id),
+                    active: id,
+                    zoomed: false,
+                })
+                .collect(),
+            active,
+        }
+    }
+
+    fn order(ws: &Workspace) -> Vec<u64> {
+        ws.tabs.iter().map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn move_tab_takes_the_target_place_and_keeps_the_active_one() {
+        let mut ws = space(&[1, 2, 3, 4], 1);
+        // Hacia la derecha queda detrás del destino.
+        assert!(ws.move_tab(1, 3));
+        assert_eq!(order(&ws), [2, 3, 1, 4]);
+        assert_eq!(ws.tab().id, 2);
+        // Hacia la izquierda, delante.
+        assert!(ws.move_tab(4, 2));
+        assert_eq!(order(&ws), [4, 2, 3, 1]);
+        assert_eq!(ws.tab().id, 2);
+        // La activa también se mueve, y sigue activa.
+        assert!(ws.move_tab(2, 1));
+        assert_eq!(order(&ws), [4, 3, 1, 2]);
+        assert_eq!(ws.tab().id, 2);
+    }
+
+    #[test]
+    fn move_tab_ignores_itself_and_unknown_tabs() {
+        let mut ws = space(&[1, 2, 3], 2);
+        assert!(!ws.move_tab(2, 2));
+        assert!(!ws.move_tab(9, 1));
+        assert!(!ws.move_tab(1, 9));
+        assert_eq!(order(&ws), [1, 2, 3]);
+        assert_eq!(ws.active, 2);
     }
 }

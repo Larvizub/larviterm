@@ -1,8 +1,8 @@
 //! Dibujo de la ventana principal: barra lateral, pestañas y paneles.
 
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, FontWeight, MouseButton, MouseMoveEvent, MouseUpEvent,
-    Render, Window, canvas, div, prelude::*, px, relative,
+    AnyElement, Context, CursorStyle, Div, FontWeight, Hsla, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Render, SharedString, Window, canvas, div, prelude::*, px, relative,
 };
 
 use super::components::{
@@ -35,6 +35,53 @@ const TOPBAR_HEIGHT: f32 = 42.0;
 const PANE_HEADER: f32 = 30.0;
 /// Espacio para los botones de ventana de macOS.
 const TRAFFIC_LIGHTS: f32 = 82.0;
+
+/// Lo que se ve a la izquierda del nombre de una pestaña.
+#[derive(Clone, Copy)]
+enum Mark {
+    Dot(Hsla),
+    Icon(Icon, f32, Hsla),
+}
+
+impl Mark {
+    fn render(self) -> AnyElement {
+        match self {
+            Mark::Dot(color) => dot(color, 7.).into_any_element(),
+            Mark::Icon(image, size, color) => icon(image, size, color).into_any_element(),
+        }
+    }
+}
+
+/// Pestaña que se está arrastrando para cambiarla de sitio.
+#[derive(Clone)]
+struct DraggedTab {
+    id: u64,
+    name: SharedString,
+    mark: Mark,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .h(px(28.))
+            .min_w(px(90.))
+            .max_w(px(220.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .bg(hex(t.raised))
+            .border_1()
+            .border_color(hex(t.border_strong))
+            .shadow_lg()
+            .text_size(px(12.))
+            .text_color(hex(t.text))
+            .child(self.mark.render())
+            .child(div().min_w_0().ellipsis().child(label(self.name.clone())))
+    }
+}
 
 /// Cómo se nombra un panel fuera de él.
 struct PaneLabel {
@@ -763,8 +810,26 @@ impl Root {
                     .iter()
                     .any(|p| self.pane(*p).is_some_and(|v| v.read(cx).attention))
                     || (!selected && manual == Some(AgentState::NeedsInput));
+                let mark = match (agent.as_ref().map(|a| a.state).or(manual), is_manual) {
+                    (Some(state), _) => Mark::Dot(if attention {
+                        hex(theme.warning)
+                    } else {
+                        state_color(state, &theme)
+                    }),
+                    (None, true) => Mark::Icon(Icon::Review, 13., hex(theme.faint)),
+                    (None, false) => match file {
+                        Some((image, tint)) => Mark::Icon(image, 14., tint.color(&theme)),
+                        None => Mark::Icon(Icon::Terminal, 13., hex(theme.faint)),
+                    },
+                };
                 let id = tab.id;
                 let group = format!("tab-{id}");
+                let drag = DraggedTab {
+                    id,
+                    name: name.clone().into(),
+                    mark,
+                };
+                let drop_tint = alpha(theme.accent, 0.14);
                 div()
                     .id(("tab", id))
                     .group(group.clone())
@@ -782,27 +847,7 @@ impl Root {
                     .text_color(hex(if selected { theme.text } else { theme.muted }))
                     .when(selected, |d| d.bg(theme.wash(0.14)))
                     .hover(|s| s.bg(theme.wash(0.1)))
-                    .child(
-                        match (agent.as_ref().map(|a| a.state).or(manual), is_manual) {
-                            (Some(state), _) => dot(
-                                if attention {
-                                    hex(theme.warning)
-                                } else {
-                                    state_color(state, &theme)
-                                },
-                                7.,
-                            )
-                            .into_any_element(),
-                            (None, true) => {
-                                icon(Icon::Review, 13., hex(theme.faint)).into_any_element()
-                            }
-                            (None, false) => match file {
-                                Some((image, tint)) => icon(image, 14., tint.color(&theme)),
-                                None => icon(Icon::Terminal, 13., hex(theme.faint)),
-                            }
-                            .into_any_element(),
-                        },
-                    )
+                    .child(mark.render())
                     .child(
                         div()
                             .flex_1()
@@ -828,6 +873,14 @@ impl Root {
                             r.close_tab(id, w, cx);
                         })),
                     )
+                    // Arrastrada sobre otra, ocupa su sitio.
+                    .when(many, |d| {
+                        d.on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+                            .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(drop_tint))
+                            .on_drop(cx.listener(move |r, d: &DraggedTab, w, cx| {
+                                r.move_tab(d.id, id, w, cx)
+                            }))
+                    })
                     .on_click(cx.listener(move |r, _, w, cx| r.select_tab(i, w, cx)))
                     .into_any_element()
             })

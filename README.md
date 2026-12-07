@@ -60,7 +60,8 @@ En Windows:
 ## Qué hace
 
 **Proyectos → pestañas → paneles.** La barra lateral lista Raíz y los proyectos; cada
-uno tiene sus pestañas, y cada pestaña se divide en paneles. Los divisores se arrastran
+uno tiene sus pestañas, y cada pestaña se divide en paneles. Las pestañas cambian de
+orden arrastrándolas: la que sueltas sobre otra ocupa su sitio. Los divisores se arrastran
 (doble clic los iguala) y hay disposiciones listas: columnas, filas, cuadrícula
 2×2 y principal con pila. La sesión se restaura al abrir.
 
