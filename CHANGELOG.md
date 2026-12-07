@@ -1,5 +1,11 @@
 # Registro de cambios
 
+## 0.16.0
+
+- Los paneles y las listas muestran una barra de desplazamiento cuando su contenido no cabe: archivos, cambios e historial, diff, sesiones, pull requests, la paleta, Configuración, las estadísticas, el Modo Manual, los menús de comandos y las listas de la barra lateral. Se arrastra, y un clic en su carril salta a ese punto.
+- El editor tiene un mapa del código a la derecha: el archivo en miniatura, con los colores de la sintaxis y la parte que se ve marcada. Pulsa o arrastra en él para moverte; en los archivos largos avanza con el texto. Se quita en Configuración → Apariencia, y no aparece si el panel es estrecho.
+- El editor también tiene barra horizontal cuando alguna línea no cabe. Su recorrido se mide con la línea más larga del archivo, así que ya no vuelve al principio al bajar a líneas cortas.
+
 ## 0.15.2
 
 - En macOS, arrastrar una pestaña seguía moviendo la ventana entera: el arreglo de la 0.15.1 no bastaba en las versiones recientes de macOS. Ahora las pestañas se reordenan, y la ventana solo se mueve desde los huecos vacíos de la barra superior y de la cabecera de la barra lateral, y junto a los botones de la ventana cuando la barra lateral está oculta.
