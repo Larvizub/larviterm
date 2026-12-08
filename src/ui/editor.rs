@@ -48,7 +48,7 @@ const MAP_PAD: f32 = 8.0;
 const MAP_COLUMNS: usize = 80;
 /// Sin este ancho no hay mapa: le quitaría demasiado sitio al texto.
 const MAP_MIN_EDITOR: f32 = 440.0;
-/// Hueco a la derecha para la barra vertical.
+/// Hueco a la derecha para la barra vertical, que solo sale sin el mapa.
 const BAR_GUTTER: f32 = 12.0;
 const STATUS_HEIGHT: f32 = 24.0;
 
@@ -989,9 +989,10 @@ impl EditorView {
         self.clamp_scroll();
     }
 
+    /// Barra vertical: solo cuando no se ve el mapa.
     fn thumb(&self) -> Option<Bounds<Pixels>> {
         let (view, total) = self.heights();
-        if total <= view || view <= px(0.) {
+        if self.geometry.map.is_some() || total <= view || view <= px(0.) {
             return None;
         }
         let b = self.geometry.bounds;
@@ -1251,10 +1252,11 @@ impl EditorView {
         self.geometry.left = bounds.left() + gutter;
         self.geometry.line_height = line_height;
         self.geometry.advance = advance;
+        // Con el mapa no hay barra vertical: ya dice dónde estás y se arrastra.
         self.geometry.map = (minimap && bounds.size.width >= px(MAP_MIN_EDITOR)).then(|| {
             Bounds::from_corners(
-                point(bounds.right() - px(BAR_GUTTER + MAP_WIDTH), bounds.top()),
-                point(bounds.right() - px(BAR_GUTTER), bounds.bottom()),
+                point(bounds.right() - px(MAP_WIDTH), bounds.top()),
+                bounds.bottom_right(),
             )
         });
         self.geometry.text_right = self.geometry.map.map_or(bounds.right(), |m| m.left());
