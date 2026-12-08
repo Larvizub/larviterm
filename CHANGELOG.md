@@ -1,5 +1,9 @@
 # Registro de cambios
 
+## 0.16.1
+
+- Con el mapa del código visible, el editor ya no muestra la barra de desplazamiento vertical: el mapa ya indica dónde estás y se arrastra igual. El mapa ocupa ahora su hueco, pegado al borde derecho. Si quitas el mapa o el panel es demasiado estrecho para mostrarlo, la barra vuelve.
+
 ## 0.16.0
 
 - Los paneles y las listas muestran una barra de desplazamiento cuando su contenido no cabe: archivos, cambios e historial, diff, sesiones, pull requests, la paleta, Configuración, las estadísticas, el Modo Manual, los menús de comandos y las listas de la barra lateral. Se arrastra, y un clic en su carril salta a ese punto.
