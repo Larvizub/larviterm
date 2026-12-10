@@ -758,6 +758,10 @@ impl Root {
                     }
                     EditorEvent::Notice(text) => root.show_toast(text.clone(), cx),
                     EditorEvent::OpenExternal(path) => cx.open_with_system(path),
+                    EditorEvent::ToggleDiff => {
+                        let shown = Settings::get(cx).config.editor.diff;
+                        root.store_config("editor.diff", !shown, window, cx);
+                    }
                 },
             );
         self.editors.insert(

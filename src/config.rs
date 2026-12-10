@@ -59,11 +59,17 @@ pub struct TerminalConfig {
 pub struct EditorConfig {
     /// Mapa del código junto al texto, para verlo entero y moverse por él.
     pub minimap: bool,
+    /// Lo que cambió desde el último commit dentro del archivo: lo quitado en
+    /// rojo y lo nuevo en verde. Sin esto, solo una marca en el margen.
+    pub diff: bool,
 }
 
 impl Default for EditorConfig {
     fn default() -> Self {
-        Self { minimap: true }
+        Self {
+            minimap: true,
+            diff: true,
+        }
     }
 }
 
@@ -224,6 +230,7 @@ shell_integration = true
 
 [editor]
 minimap = true          # mapa del código a la derecha de los archivos abiertos
+diff = true             # lo que cambió desde el último commit, en rojo y verde dentro del archivo
 
 [agents]
 track_usage = true      # leer los registros locales para las estadísticas

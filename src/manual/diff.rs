@@ -27,7 +27,7 @@ pub fn totals(hunks: &[Hunk]) -> (usize, usize) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Op {
+pub(crate) enum Op {
     Same,
     Removed,
     Added,
@@ -40,8 +40,9 @@ pub fn diff(before: &str, after: &str) -> Vec<Hunk> {
     hunks(&a, &b, &script(&a, &b))
 }
 
-/// Operaciones para pasar de `a` a `b`, sin lo común del principio y del final.
-fn script(a: &[&str], b: &[&str]) -> Vec<Op> {
+/// Operaciones para pasar de `a` a `b`. Lo común del principio y del final no
+/// pasa por Myers. También lo usan las marcas del editor.
+pub(crate) fn script<T: PartialEq>(a: &[T], b: &[T]) -> Vec<Op> {
     let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let end = a[start..]
         .iter()
@@ -73,7 +74,7 @@ impl Round {
 }
 
 /// Algoritmo de Myers. `None` si hay demasiadas diferencias.
-fn myers(a: &[&str], b: &[&str]) -> Option<Vec<Op>> {
+fn myers<T: PartialEq>(a: &[T], b: &[T]) -> Option<Vec<Op>> {
     let (n, m) = (a.len() as i32, b.len() as i32);
     if n == 0 || m == 0 {
         let mut out = vec![Op::Removed; a.len()];

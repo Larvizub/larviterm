@@ -455,6 +455,12 @@ impl SettingsView {
                 theme,
             ))
             .child(row(
+                "Cambios en el editor",
+                "En un repositorio git, lo que cambió desde el último commit dentro del archivo: lo quitado en rojo y lo nuevo en verde. Sin esto, solo una marca en el margen.",
+                self.switch("editor.diff", c.editor.diff, theme, cx),
+                theme,
+            ))
+            .child(row(
                 "Opacidad de la ventana",
                 "",
                 self.stepper(

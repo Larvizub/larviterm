@@ -2,19 +2,20 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Div, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight, Hitbox,
     HitboxBehavior, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Subscription, Task,
-    TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px,
-    size,
+    PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Stateful, Subscription,
+    Task, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::*,
+    px, size,
 };
 
 use super::blink::Blink;
-use super::components::{Ellipsis, icon, icon_button};
+use super::components::{Ellipsis, icon, icon_button, tip};
 use super::controls::{Kind, button, field};
 use super::input::{InputEvent, TextInput};
 use super::label::label;
@@ -26,6 +27,7 @@ use crate::actions::{
 use crate::assets::Icon;
 use crate::config::Settings;
 use crate::editor::buffer::{Buffer, Indent, Pos, char_width, pos, to_utf16, visual_col};
+use crate::editor::changes::{self, Hunk, Kind as ChangeKind, Layout, Row as Slot, Tracked, Watch};
 use crate::editor::document::{self, Document, Encoding, Eol, LoadError, Stamp};
 use crate::editor::highlight::{Highlighter, Token};
 use crate::editor::picture::{self, Picture};
@@ -51,6 +53,12 @@ const MAP_MIN_EDITOR: f32 = 440.0;
 /// Hueco a la derecha para la barra vertical, que solo sale sin el mapa.
 const BAR_GUTTER: f32 = 12.0;
 const STATUS_HEIGHT: f32 = 24.0;
+/// Lo que cambió desde el último commit: el signo (+ o −) o, con el diff oculto,
+/// una barra, a esta distancia del texto (entre los números y el texto).
+const MARK_X: f32 = 13.0;
+const MARK_WIDTH: f32 = 3.0;
+/// Con menos líneas distintas que esto, los cambios se calculan al momento.
+const SYNC_DIFF: usize = 800;
 
 pub enum EditorEvent {
     Focused,
@@ -59,6 +67,8 @@ pub enum EditorEvent {
     Saved,
     Notice(SharedString),
     OpenExternal(PathBuf),
+    /// Ver u ocultar en el archivo lo que cambió desde el último commit.
+    ToggleDiff,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,6 +125,64 @@ struct FindBar {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Lo que cambió desde el último commit: las líneas quitadas se dibujan en rojo
+/// entre las del texto y las nuevas, en verde.
+#[derive(Default)]
+struct Vcs {
+    /// El archivo en su repositorio; `None` si no está en ninguno (o aún no se sabe).
+    tracked: Option<Tracked>,
+    /// Huella de git cuando se leyó `base`.
+    watch: Option<Watch>,
+    /// Las líneas del último commit; vacío si el archivo es nuevo.
+    base: Option<Arc<Vec<String>>>,
+    /// Aumenta con cada `base` distinta.
+    generation: u64,
+    reading: bool,
+    hunks: Vec<Hunk>,
+    /// El último commit con que se calcularon `hunks` (su texto y su resaltado).
+    old: Option<OldText>,
+    /// Generación y revisión del texto con que se calcularon `hunks`.
+    done: Option<(u64, u64)>,
+    computing: bool,
+    /// Bloque bajo el ratón, por su primera línea: ofrece restaurarlo.
+    hover: Option<usize>,
+}
+
+struct OldText {
+    lines: Arc<Vec<String>>,
+    highlighter: Highlighter,
+}
+
+impl Vcs {
+    /// Olvida el repositorio y los bloques. La generación sigue avanzando: un
+    /// cálculo que aún esté en curso no se tomará por bueno.
+    fn clear(&mut self) {
+        *self = Vcs {
+            generation: self.generation + 1,
+            ..Vcs::default()
+        };
+    }
+
+    fn find(&self, anchor: usize) -> Option<(usize, &Hunk)> {
+        self.hunks
+            .iter()
+            .enumerate()
+            .find(|(_, h)| h.lines.start == anchor)
+    }
+
+    /// El bloque con líneas nuevas que contiene `line`.
+    fn containing(&self, line: usize) -> Option<&Hunk> {
+        let k = self.hunks.partition_point(|h| h.lines.end <= line);
+        self.hunks.get(k).filter(|h| h.lines.start <= line)
+    }
+
+    /// La línea `index` de lo que quitó un bloque.
+    fn old_line(&self, h: &Hunk, index: usize) -> Option<&str> {
+        let old = self.old.as_ref()?;
+        old.lines.get(h.old.start + index).map(String::as_str)
+    }
+}
+
 /// Línea visible ya preparada, para situar el ratón y el cursor.
 struct Row {
     line: usize,
@@ -134,6 +202,12 @@ struct Geometry {
     /// Hasta dónde llega el texto: después vienen el mapa y la barra.
     text_right: Pixels,
     map: Option<Bounds<Pixels>>,
+    /// Qué línea (o qué línea quitada) va en cada fila.
+    layout: Layout,
+    /// El diff se ve dentro del archivo (y no solo en el margen).
+    diff: bool,
+    /// Revisión del texto en el último cuadro: si cambió, es que se escribió.
+    revision: u64,
 }
 
 pub struct EditorView {
@@ -160,6 +234,7 @@ pub struct EditorView {
     was_dirty: bool,
     highlighting: bool,
     blink: Blink,
+    vcs: Vcs,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -197,6 +272,7 @@ impl EditorView {
             was_dirty: false,
             highlighting: false,
             blink: Blink::default(),
+            vcs: Vcs::default(),
             _tasks: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -204,14 +280,20 @@ impl EditorView {
         view._tasks.push(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(DISK_CHECK).await;
-                let Ok(path) = this.read_with(cx, |v, _| v.path.clone()) else {
+                let Ok((path, tracked)) =
+                    this.read_with(cx, |v, _| (v.path.clone(), v.vcs.tracked.clone()))
+                else {
                     break;
                 };
-                let stamp = cx
+                let (stamp, watch) = cx
                     .background_executor()
-                    .spawn(async move { Stamp::of(&path) })
+                    .spawn(async move { (Stamp::of(&path), tracked.map(|t| t.watch())) })
                     .await;
-                if this.update(cx, |v, cx| v.on_disk(stamp, cx)).is_err() {
+                let checked = this.update(cx, |v, cx| {
+                    v.on_disk(stamp, cx);
+                    v.on_git(watch, cx);
+                });
+                if checked.is_err() {
                     break;
                 }
             }
@@ -267,6 +349,10 @@ impl EditorView {
         {
             o.buffer.language = language;
             o.highlighter = Highlighter::new(language, o.buffer.len());
+        }
+        self.vcs.clear();
+        if self.open().is_some() {
+            self.read_base(cx);
         }
         cx.emit(EditorEvent::Changed);
         cx.notify();
@@ -370,6 +456,9 @@ impl EditorView {
                         encoding: d.encoding,
                         writable: d.writable,
                     }));
+                    // Un búfer nuevo vuelve a contar sus revisiones desde cero.
+                    self.vcs.done = None;
+                    self.read_base(cx);
                 }
             }
             Err(e) => {
@@ -523,6 +612,185 @@ impl EditorView {
         self.load(cx);
     }
 
+    // --- Cambios desde el último commit ---------------------------------------------------
+
+    /// Busca el repositorio del archivo (si aún no se sabe) y lee su versión
+    /// del último commit.
+    fn read_base(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let tracked = self.vcs.tracked.clone();
+        self.vcs.reading = true;
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move {
+                        let tracked = tracked.or_else(|| Tracked::locate(&path))?;
+                        // La huella antes que el texto: un commit entremedias se
+                        // notará en la próxima vuelta.
+                        let watch = tracked.watch();
+                        let base = tracked.base();
+                        Some((tracked, watch, base))
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if v.path == path {
+                    v.got_base(found, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn got_base(
+        &mut self,
+        found: Option<(Tracked, Watch, Option<Vec<String>>)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.vcs.reading = false;
+        let Some((tracked, watch, base)) = found else {
+            self.vcs.clear();
+            return cx.notify();
+        };
+        self.vcs.tracked = Some(tracked);
+        self.vcs.watch = Some(watch);
+        if self.vcs.base.as_deref() != base.as_ref() {
+            self.vcs.base = base.map(Arc::new);
+            self.vcs.generation += 1;
+            if self.vcs.base.is_none() {
+                self.vcs.hunks.clear();
+                self.vcs.old = None;
+                self.vcs.hover = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Un commit, un cambio de rama o preparar algo: hay que volver a leer.
+    fn on_git(&mut self, watch: Option<Watch>, cx: &mut Context<Self>) {
+        if self.vcs.reading || self.open().is_none() {
+            return;
+        }
+        if watch.is_some() && watch != self.vcs.watch {
+            self.read_base(cx);
+        }
+    }
+
+    /// Recalcula los bloques si cambió el texto o el último commit. Si son
+    /// pocas líneas distintas, al momento; si no, en segundo plano.
+    fn update_hunks(&mut self, cx: &mut Context<Self>) {
+        let Some(base) = self.vcs.base.clone() else {
+            return;
+        };
+        let Some(o) = self.open() else { return };
+        let key = (self.vcs.generation, o.buffer.revision);
+        if self.vcs.done == Some(key) || self.vcs.computing {
+            return;
+        }
+        let now = o.buffer.lines();
+        let (start, end) = changes::trim(&base, now);
+        let (a, b) = (&base[start..base.len() - end], &now[start..now.len() - end]);
+        if base.is_empty() || a.len() + b.len() <= SYNC_DIFF {
+            let hunks = changes::hunks(&base, now);
+            self.set_hunks(hunks, base, key);
+            return;
+        }
+        // Del commit basta el tramo; el texto actual sigue cambiando: se copia.
+        let (old, b) = (start..base.len() - end, b.to_vec());
+        self.vcs.computing = true;
+        cx.spawn(async move |this, cx| {
+            let (hunks, base) = cx
+                .background_executor()
+                .spawn(async move { (changes::between(&base[old], &b, start), base) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.vcs.computing = false;
+                // Si el texto cambió mientras tanto, el próximo cuadro repite.
+                if v.vcs.generation == key.0 {
+                    v.set_hunks(hunks, base, key);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_hunks(&mut self, hunks: Vec<Hunk>, base: Arc<Vec<String>>, key: (u64, u64)) {
+        self.vcs.done = Some(key);
+        let same_base = self
+            .vcs
+            .old
+            .as_ref()
+            .is_some_and(|o| Arc::ptr_eq(&o.lines, &base));
+        if !same_base && let Some(o) = self.open() {
+            let highlighter = Highlighter::new(o.buffer.language, base.len());
+            self.vcs.old = Some(OldText {
+                lines: base,
+                highlighter,
+            });
+        }
+        if self.vcs.hunks == hunks {
+            return;
+        }
+        self.vcs.hunks = hunks;
+        if self.vcs.hover.is_some_and(|a| self.vcs.find(a).is_none()) {
+            self.vcs.hover = None;
+        }
+    }
+
+    /// Lleva el cursor al cambio siguiente (o al anterior), dando la vuelta.
+    fn step_change(&mut self, back: bool, cx: &mut Context<Self>) {
+        let Some(head) = self.open().map(|o| o.buffer.head().line) else {
+            return;
+        };
+        let starts: Vec<usize> = self.vcs.hunks.iter().map(|h| h.lines.start).collect();
+        let next = if back {
+            starts.iter().rev().find(|s| **s < head).or(starts.last())
+        } else {
+            starts.iter().find(|s| **s > head).or(starts.first())
+        };
+        let Some(&line) = next else {
+            cx.emit(EditorEvent::Notice(
+                "No hay cambios desde el último commit".into(),
+            ));
+            return;
+        };
+        self.go_to(line + 1, cx);
+    }
+
+    /// El bloque que se dibuja en ese punto, si el diff se ve en el archivo.
+    fn hunk_at(&self, at: Point<Pixels>) -> Option<usize> {
+        let g = &self.geometry;
+        let inside = at.x >= g.bounds.left()
+            && at.x < g.text_right
+            && at.y >= g.bounds.top()
+            && at.y < g.bounds.bottom();
+        if !inside || !g.diff || g.line_height <= px(0.) {
+            return None;
+        }
+        let row = ((at.y - g.bounds.top() + self.scroll.y) / g.line_height) as usize;
+        match g.layout.at(row) {
+            Slot::Old { hunk, .. } => self.vcs.hunks.get(hunk),
+            Slot::Line(line) => self.vcs.containing(line),
+        }
+        .map(|h| h.lines.start)
+    }
+
+    /// Deja un bloque como estaba en el último commit.
+    fn restore_hunk(&mut self, anchor: usize, cx: &mut Context<Self>) {
+        let Some((_, h)) = self.vcs.find(anchor) else {
+            return;
+        };
+        let Some(base) = self.vcs.old.as_ref().map(|o| &o.lines) else {
+            return;
+        };
+        let (lines, old) = (h.lines.clone(), base[h.old.clone()].to_vec());
+        self.vcs.hover = None;
+        self.edit(cx, |b| changes::restore(b, lines, &old));
+    }
+
     // --- Tras cada cambio ----------------------------------------------------------------
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
@@ -662,6 +930,8 @@ impl EditorView {
                 b.select(pos(line, 0), end);
             }),
             "g" if cmd => self.step_find(shift, cx),
+            // Cambio siguiente o anterior desde el último commit, como en VS Code.
+            "f5" if alt => self.step_change(shift, cx),
             "escape" if self.find.is_some() => self.close_find(window, cx),
             "escape" => self.movement(cx, |b| b.move_to(b.head(), false)),
             // El resto (texto, acentos, IME) llega por el sistema de entrada.
@@ -718,7 +988,13 @@ impl EditorView {
             return None;
         }
         let y = at.y - g.bounds.top() + self.scroll.y;
-        let line = ((y / g.line_height).max(0.0) as usize).min(o.buffer.len() - 1);
+        let row = (y / g.line_height).max(0.0) as usize;
+        // En una línea quitada vale la de debajo.
+        let line = match g.layout.at(row) {
+            Slot::Line(line) => line,
+            Slot::Old { hunk, .. } => self.vcs.hunks.get(hunk).map_or(0, |h| h.lines.start),
+        };
+        let line = line.min(o.buffer.len() - 1);
         let x = at.x - g.left + self.scroll.x;
         let col = match g.rows.iter().find(|r| r.line == line) {
             Some(r) => r.shown.to_source(r.text.closest_index_for_x(x.max(px(0.)))),
@@ -879,7 +1155,7 @@ impl EditorView {
         let g = &self.geometry;
         let lines = self.open().map_or(0, |o| o.buffer.len());
         let view = g.bounds.size.height;
-        let text = g.line_height * lines as f32;
+        let text = g.line_height * g.layout.rows(lines) as f32;
         let total = if text > view {
             text + g.line_height * 4.0
         } else {
@@ -1203,6 +1479,7 @@ impl EditorView {
         let theme = cx.theme().clone();
         let settings = Settings::get(cx);
         let minimap = settings.config.editor.minimap;
+        let inline = settings.config.editor.diff;
         let font = terminal_font(settings);
         let font_size = px(settings.font_size);
         let line_height = px((settings.font_size * settings.config.font.line_height).round());
@@ -1227,10 +1504,18 @@ impl EditorView {
             return frame;
         }
 
-        // El resaltado avanza un poco en cada cuadro, sin bloquear.
-        let pending = self
+        // El resaltado avanza un poco en cada cuadro, sin bloquear. También el
+        // del último commit, si se ven sus líneas quitadas.
+        let mut pending = self
             .open_mut()
             .is_some_and(|o| o.highlighter.advance(o.buffer.lines(), HIGHLIGHT_BUDGET));
+        if inline && !self.vcs.hunks.is_empty() {
+            pending |= self
+                .vcs
+                .old
+                .as_mut()
+                .is_some_and(|o| o.highlighter.advance(&o.lines, HIGHLIGHT_BUDGET));
+        }
         if pending && !self.highlighting {
             self.highlighting = true;
             cx.spawn(async move |this, cx| {
@@ -1246,6 +1531,7 @@ impl EditorView {
         }
 
         let count = self.open().map_or(1, |o| o.buffer.len());
+        self.lay_out(inline, count, line_height);
         let digits = count.to_string().len().max(3) as f32;
         let gutter = advance * digits + px(30.);
         self.geometry.bounds = bounds;
@@ -1267,8 +1553,9 @@ impl EditorView {
         let (view, total) = self.heights();
         self.scroll.y = self.scroll.y.min(total - view).max(px(0.));
 
+        let layout = &self.geometry.layout;
         let first = (self.scroll.y / line_height) as usize;
-        let last = (first + (view / line_height) as usize + 2).min(count);
+        let last = (first + (view / line_height) as usize + 2).min(layout.rows(count));
         let Some(o) = self.open() else { return frame };
         let b = &o.buffer;
         let tab = b.indent.width();
@@ -1305,9 +1592,97 @@ impl EditorView {
             .filter(|f| f.revision == b.revision)
             .map(|f| (f.found.as_slice(), f.current));
 
+        // Los signos del diff, entre los números y el texto.
+        let sign = |text: &'static str, color: u32| {
+            let run = TextRun {
+                len: text.len(),
+                font: font.clone(),
+                color: hex(color),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(text.into(), font_size * 0.92, &[run], None)
+        };
+        let (plus, minus) = (sign("+", theme.good), sign("−", theme.critical));
+        let sign_at = |shaped: &ShapedLine, top: Pixels| {
+            point(left - px(MARK_X) + px(1.5) - shaped.width / 2., top)
+        };
+        // Una franja de lado a lado, como en el diff.
+        let band = |top: Pixels| {
+            Bounds::from_corners(
+                point(bounds.left(), top),
+                point(text_right, top + line_height),
+            )
+        };
+        let vcs = &self.vcs;
+
         let mut rows = Vec::with_capacity(last.saturating_sub(first));
-        for line in first..last {
-            let top = bounds.top() + line_height * line as f32 - self.scroll.y;
+        for row in first..last {
+            let top = bounds.top() + line_height * row as f32 - self.scroll.y;
+            let line = match layout.at(row) {
+                Slot::Line(line) if line < count => line,
+                Slot::Line(_) => continue,
+                Slot::Old { hunk, index } => {
+                    // Una línea quitada, con el resaltado que tenía.
+                    let Some(h) = vcs.hunks.get(hunk) else {
+                        continue;
+                    };
+                    let (Some(old), Some(text)) = (&vcs.old, vcs.old_line(h, index)) else {
+                        continue;
+                    };
+                    let shown = Shown::new(text, tab);
+                    let spans = old.highlighter.spans(h.old.start + index);
+                    let runs = runs(&shown, spans, &colors, &font, None);
+                    let shaped = window.text_system().shape_line(
+                        shown.text.clone().into(),
+                        font_size,
+                        &runs,
+                        None,
+                    );
+                    frame
+                        .back
+                        .push(fill(band(top), alpha(theme.critical, 0.13)));
+                    if let Some((changed, _)) =
+                        paired(h, index).and_then(|new| changes::emphasis(text, b.line(new)))
+                        && !changed.is_empty()
+                    {
+                        let x =
+                            |col: usize| left + shaped.x_for_index(shown.to_shown(col)) - scroll_x;
+                        frame.marks.push(fill(
+                            Bounds::from_corners(
+                                point(x(changed.start), top),
+                                point(x(changed.end), top + line_height),
+                            ),
+                            alpha(theme.critical, 0.3),
+                        ));
+                    }
+                    let levels = visual_col(crate::editor::buffer::indentation(text), tab) / tab;
+                    for level in 0..levels.min(24) {
+                        let gx = left + advance * (level * tab) as f32 - scroll_x;
+                        frame.guides.push(fill(
+                            Bounds::new(point(gx, top), size(px(1.), line_height)),
+                            theme.wash(0.08),
+                        ));
+                    }
+                    // Dentro del bloque del par activo, su guía sigue por aquí.
+                    let below = h.lines.start;
+                    if let (Some((p, color)), Some(gx)) = (pair, guide_x)
+                        && p.open.line < below
+                        && below <= p.close.line
+                    {
+                        frame.guides.push(fill(
+                            Bounds::new(point(gx, top), size(px(1.), line_height)),
+                            alpha(color, 0.85),
+                        ));
+                    }
+                    frame.numbers.push((sign_at(&minus, top), minus.clone()));
+                    frame.phantoms.push((top, shaped));
+                    continue;
+                }
+            };
             let source = b.line(line);
             let shown = Shown::new(source, tab);
             let runs = runs(&shown, o.highlighter.spans(line), &colors, &font, {
@@ -1321,6 +1696,25 @@ impl EditorView {
                     .shape_line(shown.text.clone().into(), font_size, &runs, None);
             let x = |col: usize| left + text.x_for_index(shown.to_shown(col)) - scroll_x;
 
+            // Nueva o cambiada desde el último commit: en verde, y más fuerte lo
+            // que cambió dentro de la línea.
+            if let Some(h) = vcs.containing(line).filter(|_| inline) {
+                frame.back.push(fill(band(top), alpha(theme.good, 0.12)));
+                frame.numbers.push((sign_at(&plus, top), plus.clone()));
+                let index = line - h.lines.start;
+                let before = paired(h, index).and_then(|_| vcs.old_line(h, index));
+                if let Some((_, changed)) = before.and_then(|old| changes::emphasis(old, source))
+                    && !changed.is_empty()
+                {
+                    frame.marks.push(fill(
+                        Bounds::from_corners(
+                            point(x(changed.start), top),
+                            point(x(changed.end), top + line_height),
+                        ),
+                        alpha(theme.good, 0.28),
+                    ));
+                }
+            }
             if line == head.line && sel.is_empty() && focused {
                 frame.back.push(fill(
                     Bounds::from_corners(
@@ -1449,16 +1843,58 @@ impl EditorView {
                 shown,
             });
         }
+        // Con el diff oculto, una barra entre los números y el texto (verde lo
+        // nuevo, azul lo cambiado) o una muesca roja donde se quitaron líneas.
+        if !inline {
+            let top_of = |line: usize| bounds.top() + line_height * line as f32 - self.scroll.y;
+            let mark_x = left - px(MARK_X);
+            let hunks = &vcs.hunks;
+            let from = hunks.partition_point(|h| h.lines.end.max(h.lines.start + 1) <= first);
+            for h in hunks[from..].iter().take_while(|h| h.lines.start <= last) {
+                let bar = if h.kind == ChangeKind::Deleted {
+                    // Entre dos líneas; la primera no deja que se corte por arriba.
+                    let y = top_of(h.lines.start).max(top_of(0) + px(3.));
+                    Bounds::new(
+                        point(mark_x - px(2.), y - px(3.)),
+                        size(px(MARK_WIDTH + 5.), px(6.)),
+                    )
+                } else {
+                    let (a, z) = (
+                        top_of(h.lines.start.max(first)),
+                        top_of(h.lines.end.min(last)),
+                    );
+                    Bounds::from_corners(point(mark_x, a), point(mark_x + px(MARK_WIDTH), z))
+                };
+                let color = hex(change_color(&theme, h.kind));
+                frame.gutter.push(fill(bar, color).corner_radii(px(1.5)));
+            }
+        }
         // El mapa: cada palabra, un bloque del color de su sintaxis.
         if let Some((map, _, moved)) = self.map_scale() {
             let first = (moved / px(MAP_LINE)) as usize;
             let shown = (map.size.height / px(MAP_LINE)) as usize + 2;
             let x0 = map.left() + px(MAP_PAD);
-            for line in first..(first + shown).min(count) {
-                let y = map.top() + px(MAP_LINE) * line as f32 - moved;
-                let spans = o.highlighter.spans(line);
-                for (a, z, token) in map_runs(b.line(line), spans, tab, MAP_COLUMNS) {
-                    let color = token.map_or(colors.text, |t| colors.color(t));
+            for row in first..(first + shown).min(layout.rows(count)) {
+                let y = map.top() + px(MAP_LINE) * row as f32 - moved;
+                // Las líneas quitadas, en rojo.
+                let (text, spans, removed) = match layout.at(row) {
+                    Slot::Line(line) if line < count => {
+                        (b.line(line), o.highlighter.spans(line), false)
+                    }
+                    Slot::Old { hunk, index } => {
+                        let Some(h) = vcs.hunks.get(hunk) else {
+                            continue;
+                        };
+                        (vcs.old_line(h, index).unwrap_or_default(), &[][..], true)
+                    }
+                    Slot::Line(_) => continue,
+                };
+                for (a, z, token) in map_runs(text, spans, tab, MAP_COLUMNS) {
+                    let color = match token {
+                        _ if removed => hex(theme.critical),
+                        Some(t) => colors.color(t),
+                        None => colors.text,
+                    };
                     frame.map.push(fill(
                         Bounds::new(
                             point(x0 + px(MAP_COLUMN * a as f32), y),
@@ -1469,6 +1905,8 @@ impl EditorView {
                 }
             }
         }
+        self.overview(&theme, inline, &mut frame);
+        self.geometry.revision = b.revision;
         self.geometry.rows = rows;
         if reveal && self.reveal_column() {
             // La columna solo se sabe tras preparar la línea.
@@ -1505,6 +1943,90 @@ impl EditorView {
         frame
     }
 
+    /// Los cambios de todo el archivo, en el mapa o junto a la barra vertical.
+    fn overview(&self, theme: &Theme, inline: bool, frame: &mut Frame) {
+        let hunks = &self.vcs.hunks;
+        if hunks.is_empty() {
+            return;
+        }
+        // Dónde cae la fila 0, cuánto mide cada fila en esa escala y la franja.
+        let (origin, step, x, width) = if let Some((map, _, moved)) = self.map_scale() {
+            (map.top() - moved, px(MAP_LINE), map.left() + px(2.), px(3.))
+        } else if self.thumb().is_some() {
+            let g = &self.geometry;
+            let (view, total) = self.heights();
+            let step = view * (g.line_height / total);
+            (g.bounds.top(), step, g.bounds.right() - px(9.), px(6.))
+        } else {
+            return;
+        };
+        let layout = &self.geometry.layout;
+        let quad = |a: Pixels, z: Pixels, color: u32| {
+            fill(
+                Bounds::from_corners(point(x, a), point(x + width, z)),
+                alpha(color, 0.85),
+            )
+        };
+        let span = |from: usize, rows: usize, color: u32| {
+            let a = origin + step * from as f32;
+            quad(
+                a,
+                (origin + step * (from + rows) as f32).max(a + px(2.)),
+                color,
+            )
+        };
+        for h in hunks {
+            let row = layout.row_of(h.lines.start);
+            if inline {
+                // Como se ve en el texto: lo quitado en rojo encima de lo nuevo.
+                if !h.old.is_empty() {
+                    frame
+                        .overview
+                        .push(span(row - h.old.len(), h.old.len(), theme.critical));
+                }
+                if !h.lines.is_empty() {
+                    frame.overview.push(span(row, h.lines.len(), theme.good));
+                }
+            } else if h.kind == ChangeKind::Deleted {
+                let a = origin + step * row as f32;
+                frame
+                    .overview
+                    .push(quad(a - px(1.), a + px(1.), theme.critical));
+            } else {
+                let color = change_color(theme, h.kind);
+                frame.overview.push(span(row, h.lines.len(), color));
+            }
+        }
+    }
+
+    /// Reparte las filas entre las líneas del texto y las quitadas. Si cambia el
+    /// reparto al escribir, la línea del cursor no se mueve de sitio.
+    fn lay_out(&mut self, inline: bool, count: usize, line_height: Pixels) {
+        self.geometry.diff = inline;
+        let layout = if inline {
+            Layout::new(&self.vcs.hunks, count)
+        } else {
+            Layout::default()
+        };
+        let g = &self.geometry;
+        if layout == g.layout {
+            return;
+        }
+        let Some(o) = self.open() else { return };
+        let (head, revision) = (o.buffer.head().line, o.buffer.revision);
+        let typed = revision != g.revision;
+        if typed && g.rows.iter().any(|r| r.line == head) {
+            let moved = layout.row_of(head) as f32 - g.layout.row_of(head) as f32;
+            let mut y = self.scroll.y + line_height * moved;
+            // Sin pasar del principio del bloque: lo quitado debe verse.
+            if let Some(h) = self.vcs.containing(head) {
+                y = y.min((line_height * layout.first_row(h) as f32).max(self.scroll.y));
+            }
+            self.scroll.y = y.max(px(0.));
+        }
+        self.geometry.layout = layout;
+    }
+
     /// Mide la línea más ancha cuando cambia el texto.
     fn measure_widest(&mut self) {
         let Some(o) = self.open() else { return };
@@ -1520,7 +2042,7 @@ impl EditorView {
     fn scroll_to_cursor(&mut self) {
         let Some(o) = self.open() else { return };
         let g = &self.geometry;
-        let top = g.line_height * o.buffer.head().line as f32;
+        let top = g.line_height * g.layout.row_of(o.buffer.head().line) as f32;
         let view = g.bounds.size.height;
         let margin = (g.line_height * 2.0).min(view * 0.2);
         let y = self.scroll.y;
@@ -1800,6 +2322,7 @@ impl EditorView {
                         }),
                 )
                 .child(div().flex_1().min_w_0())
+                .children(self.render_summary(theme, cx))
                 .when(picture::is_svg(&self.path), |d| {
                     d.child(
                         div()
@@ -1825,6 +2348,91 @@ impl EditorView {
                         .on_click(cx.listener(|v, _, w, cx| v.open_goto(w, cx))),
                 )
                 .child(div().ellipsis().child(label(facts.join(" · ")))),
+        )
+    }
+
+    /// Cuánto cambió desde el último commit; un clic lleva al cambio siguiente.
+    fn render_summary(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if self.vcs.hunks.is_empty() {
+            return None;
+        }
+        let (added, removed) = changes::totals(&self.vcs.hunks);
+        let shown = Settings::get(cx).config.editor.diff;
+        let hint: SharedString = format!(
+            "Cambios desde el último commit. Clic para {} en el archivo · {} va al siguiente",
+            if shown { "ocultarlos" } else { "verlos" },
+            super::palette::pretty_keys("alt-f5")
+        )
+        .into();
+        Some(
+            div()
+                .id("next-change")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(5.))
+                .cursor_pointer()
+                .tooltip(move |_, cx| tip(hint.clone(), cx))
+                .child(icon(Icon::Branch, 11., hex(theme.muted)))
+                .when(added > 0, |d| {
+                    d.child(div().text_color(hex(theme.good)).child(format!("+{added}")))
+                })
+                .when(removed > 0, |d| {
+                    d.child(
+                        div()
+                            .text_color(hex(theme.critical))
+                            .child(format!("−{removed}")),
+                    )
+                })
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::ToggleDiff))),
+        )
+    }
+
+    /// Sobre el bloque bajo el ratón, a la derecha: dejarlo como en el último commit.
+    fn render_restore(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let anchor = self.vcs.hover?;
+        let (_, h) = self.vcs.find(anchor)?;
+        let g = &self.geometry;
+        if g.line_height <= px(0.) {
+            return None;
+        }
+        let top = g.line_height * g.layout.first_row(h) as f32 - self.scroll.y;
+        let hint: SharedString = format!(
+            "Dejar estas líneas como en el último commit. Se deshace con {}",
+            crate::actions::label_in("cmd-z", Some("Editor"))
+        )
+        .into();
+        Some(
+            div()
+                .absolute()
+                .top(top)
+                .right(g.bounds.right() - g.text_right + px(8.))
+                .h(g.line_height)
+                .flex()
+                .items_center()
+                // No mueve el cursor del editor.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .id("restore-hunk")
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .h(px(18.).min(g.line_height))
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(hex(theme.border_strong))
+                        .bg(hex(theme.raised))
+                        .text_size(px(11.))
+                        .text_color(hex(theme.muted))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(hex(theme.text)))
+                        .tooltip(move |_, cx| tip(hint.clone(), cx))
+                        .child(icon(Icon::Undo, 11., hex(theme.muted)))
+                        .child("Restaurar")
+                        .on_click(cx.listener(move |v, _, _, cx| v.restore_hunk(anchor, cx))),
+                ),
         )
     }
 
@@ -1954,6 +2562,21 @@ fn map_runs(
     out
 }
 
+/// En un bloque que cambia tantas líneas como quita, la línea nueva que
+/// corresponde a la quitada `index`: entre las dos se resalta lo que cambió.
+fn paired(h: &Hunk, index: usize) -> Option<usize> {
+    (h.kind == ChangeKind::Modified && h.lines.len() == h.old.len()).then(|| h.lines.start + index)
+}
+
+/// Verde lo nuevo, azul lo cambiado y rojo lo quitado, como en el diff.
+fn change_color(theme: &Theme, kind: ChangeKind) -> u32 {
+    match kind {
+        ChangeKind::Added => theme.good,
+        ChangeKind::Modified => theme.ansi[4],
+        ChangeKind::Deleted => theme.critical,
+    }
+}
+
 fn pair_color(theme: &Theme, depth: usize) -> u32 {
     // Amarillo, magenta, azul y cian del tema.
     const CYCLE: [usize; 4] = [3, 5, 4, 6];
@@ -1967,6 +2590,12 @@ struct Frame {
     guides: Vec<PaintQuad>,
     marks: Vec<PaintQuad>,
     numbers: Vec<(Point<Pixels>, ShapedLine)>,
+    /// Con el diff oculto, marcas de cambios junto a los números.
+    gutter: Vec<PaintQuad>,
+    /// Líneas quitadas desde el último commit, con su altura.
+    phantoms: Vec<(Pixels, ShapedLine)>,
+    /// Los mismos cambios en el mapa o junto a la barra.
+    overview: Vec<PaintQuad>,
     cursor: Option<(Bounds<Pixels>, bool)>,
     thumb: Option<PaintQuad>,
     hthumb: Option<PaintQuad>,
@@ -2277,6 +2906,8 @@ impl EntityInputHandler for EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Antes de dibujar nada: la barra de estado y el texto usan los mismos.
+        self.update_hunks(cx);
         let theme = cx.theme().clone();
         let entity = cx.entity();
         let body = match &self.content {
@@ -2290,16 +2921,25 @@ impl Render for EditorView {
             }
             Content::Open(_) => {
                 let painted = entity.clone();
-                div().flex_1().min_h_0().mt(px(4.)).relative().child(
-                    canvas(
-                        move |bounds, window, cx| {
-                            entity.update(cx, |v, cx| v.frame(bounds, window, cx))
-                        },
-                        move |bounds, frame, window, cx| paint(&painted, bounds, frame, window, cx),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .mt(px(4.))
+                    .relative()
+                    .overflow_hidden()
+                    .child(
+                        canvas(
+                            move |bounds, window, cx| {
+                                entity.update(cx, |v, cx| v.frame(bounds, window, cx))
+                            },
+                            move |bounds, frame, window, cx| {
+                                paint(&painted, bounds, frame, window, cx)
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
                     )
-                    .absolute()
-                    .size_full(),
-                )
+                    .children(self.render_restore(&theme, cx))
             }
         };
         let area = div()
@@ -2370,6 +3010,15 @@ fn paint(
                     v.map_hover = over;
                     cx.notify();
                 }
+                let hunk = if e.pressed_button.is_none() {
+                    v.hunk_at(e.position)
+                } else {
+                    None
+                };
+                if hunk != v.vcs.hover {
+                    v.vcs.hover = hunk;
+                    cx.notify();
+                }
                 if v.drag.is_none() {
                     return;
                 }
@@ -2395,6 +3044,9 @@ fn paint(
         for (at, number) in &frame.numbers {
             let _ = number.paint(*at, frame.line_height, window, cx);
         }
+        for q in frame.gutter {
+            window.paint_quad(q);
+        }
         window.with_content_mask(
             Some(ContentMask {
                 bounds: frame.text_bounds,
@@ -2412,7 +3064,7 @@ fn paint(
                         .collect();
                     (lines, v.geometry.left - v.scroll.x)
                 });
-                for (top, text) in lines {
+                for (top, text) in lines.into_iter().chain(frame.phantoms) {
                     let _ = text.paint(point(left, top), frame.line_height, window, cx);
                 }
                 if let Some((cursor, focused)) = frame.cursor {
@@ -2423,7 +3075,7 @@ fn paint(
                 }
             },
         );
-        for q in frame.map {
+        for q in frame.map.into_iter().chain(frame.overview) {
             window.paint_quad(q);
         }
         if let Some(slider) = frame.slider {

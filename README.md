@@ -173,6 +173,16 @@ A la derecha, el mapa del código muestra el archivo en miniatura, con los color
 la sintaxis: pulsa o arrastra en él para moverte (se quita en Configuración →
 Apariencia). Si una línea no cabe, aparece también una barra horizontal.
 
+En un repositorio git, el archivo muestra lo que cambió desde el último commit como
+un diff: las líneas quitadas aparecen en rojo en su sitio (con su resaltado, pero no
+se editan) y las nuevas o modificadas en verde, con la parte exacta que cambió más
+marcada. Se compara con lo que tienes en el editor, guardado o no, y se pone al día
+solo al hacer un commit o cambiar de rama. Al pasar el ratón por un cambio aparece
+«Restaurar», que lo deja como en el último commit (se deshace con ⌘Z). La barra de
+estado suma las líneas (+N −N); un clic ahí oculta el diff y deja solo una marca en
+el margen (también en Configuración → Apariencia). ⌥F5 y ⇧⌥F5 saltan entre cambios.
+Un archivo sin seguimiento sale entero como nuevo; uno ignorado, sin marcas.
+
 Las imágenes se ven en el mismo panel: PNG, JPEG, GIF y WebP (también animados),
 BMP, ICO, TIFF, SVG y otras, hasta 256 MB. Se ajustan al panel; ⌘+ y ⌘− (o ⌘ y la
 rueda) las amplían, el doble clic pasa al tamaño real y se mueven arrastrando. ⌘C

@@ -117,6 +117,13 @@ pub fn load(path: &Path) -> Result<Document, LoadError> {
     })
 }
 
+/// Otra versión del archivo (la del último commit), leída como se lee del disco.
+/// `None` si no es texto.
+pub fn decode_text(bytes: Vec<u8>) -> Option<String> {
+    let (text, _) = decode(bytes).ok()?;
+    Some(normalize(text).0)
+}
+
 pub(crate) fn io_error(e: std::io::Error) -> LoadError {
     match e.kind() {
         std::io::ErrorKind::NotFound => LoadError::Missing,

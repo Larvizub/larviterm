@@ -2,6 +2,7 @@
 
 pub mod brackets;
 pub mod buffer;
+pub mod changes;
 pub mod document;
 pub mod highlight;
 pub mod language;
