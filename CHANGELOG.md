@@ -1,5 +1,11 @@
 # Registro de cambios
 
+## 0.18.0
+
+- En un repositorio git, el editor muestra dentro del archivo lo que cambió desde el último commit, como un diff: las líneas quitadas aparecen en rojo en su sitio (con su resaltado, sin número y sin poder editarlas) y las nuevas o modificadas en verde. En una línea modificada, la parte exacta que cambió se marca más fuerte. Se compara con lo que tienes en el editor, guardado o no, y se pone al día solo al hacer un commit o cambiar de rama, también desde fuera de la app.
+- Al escribir en una línea sin cambios, su versión anterior aparece encima en rojo y la línea en la que escribes no se mueve. Al pasar el ratón por un cambio aparece «Restaurar», que lo deja como en el último commit (se deshace con ⌘Z). ⌥F5 y ⇧⌥F5 saltan al cambio siguiente o al anterior, y el mapa del código muestra los cambios de todo el archivo.
+- La barra de estado del editor suma las líneas añadidas y quitadas (+N −N). Un clic ahí oculta el diff y deja solo una marca en el margen: verde lo nuevo, azul lo modificado y rojo donde se quitaron líneas. También se cambia en Configuración → Apariencia. Un archivo sin seguimiento sale entero como nuevo; uno que git ignora, sin marcas.
+
 ## 0.17.0
 
 - El panel de cambios tiene una pestaña «Sesiones», al lado de «Historial»: los cambios del repositorio separados por la sesión de agente que los hizo (Claude Code, Codex, OpenCode o Kimi Code), según sus registros locales. Cuenta lo que editó con sus herramientas y lo que cambió mientras ejecutaba una orden de terminal (marcado con ›_). Lo que no hizo ninguna sesión va en «Sin sesión».
