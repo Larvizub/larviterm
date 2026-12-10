@@ -3,6 +3,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod edits;
 pub mod kimi;
 pub mod opencode;
 pub mod store;

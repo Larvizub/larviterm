@@ -239,7 +239,7 @@ impl Root {
         let github = cx.new(GithubModel::new);
         let updater = cx.new(Updater::new);
         let repo = cx.new(|_| RepoModel::new());
-        let changes = cx.new(|cx| ChangesPanel::new(repo.clone(), github.clone(), cx));
+        let changes = cx.new(|cx| ChangesPanel::new(repo.clone(), github.clone(), window, cx));
         let sessions = cx.new(SessionsPanel::new);
         let pulls = cx.new(|cx| PullsPanel::new(repo.clone(), github.clone(), cx));
         let files = cx.new(FilesPanel::new);
@@ -2431,6 +2431,9 @@ impl Root {
         self.scans += 1;
         if self.scans.is_multiple_of(2) {
             self.repo.update(cx, |r, cx| r.refresh(cx));
+        }
+        if self.side == Some(Side::Changes) {
+            self.changes.update(cx, |c, cx| c.poll(cx));
         }
         if self.last_pr_check.elapsed() > PR_CHECK {
             self.last_pr_check = Instant::now();

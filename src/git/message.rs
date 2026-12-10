@@ -122,28 +122,47 @@ pub fn choose(live: &[AgentKind], available: &[AgentKind], last: Option<AgentKin
     }
 }
 
-/// Propone un mensaje para lo preparado (o para todo, si no hay nada preparado).
-/// Poner `cancel` a `true` la interrumpe.
+/// Qué cambios describe el mensaje.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Scope {
+    /// Lo preparado o, si no hay nada preparado, todo.
+    All,
+    /// Solo estos archivos, tal como están en disco (los de una sesión).
+    Paths {
+        tracked: Vec<String>,
+        untracked: Vec<String>,
+    },
+}
+
+const DIFF_ARGS: [&str; 6] = [
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "-M",
+    "--stat",
+    "--patch",
+];
+
+/// Propone un mensaje para esos cambios. Poner `cancel` a `true` la interrumpe.
 pub fn generate(
     git: &Git,
     agent: AgentKind,
     workdir: &Path,
     cancel: &AtomicBool,
+    scope: &Scope,
 ) -> Result<String> {
-    let base = [
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "-M",
-        "--stat",
-        "--patch",
-    ];
-    let staged: Vec<&str> = ["diff", "--cached"].into_iter().chain(base).collect();
-    let mut diff = git.run(&staged)?;
-    if diff.trim().is_empty() {
-        let all: Vec<&str> = ["diff"].into_iter().chain(base).collect();
-        diff = git.run(&all)?;
-    }
+    let diff = match scope {
+        Scope::All => {
+            let staged: Vec<&str> = ["diff", "--cached"].into_iter().chain(DIFF_ARGS).collect();
+            let mut diff = git.run(&staged)?;
+            if diff.trim().is_empty() {
+                let all: Vec<&str> = ["diff"].into_iter().chain(DIFF_ARGS).collect();
+                diff = git.run(&all)?;
+            }
+            diff
+        }
+        Scope::Paths { tracked, untracked } => paths_diff(git, tracked, untracked)?,
+    };
     if diff.trim().is_empty() {
         return Err(GitError::new("No hay cambios que describir."));
     }
@@ -157,6 +176,58 @@ pub fn generate(
         return Err(GitError::new(format!("{}: no respondió.", agent.label())));
     }
     Ok(message)
+}
+
+/// Diff de esos archivos frente al último commit, con los nuevos enteros.
+fn paths_diff(git: &Git, tracked: &[String], untracked: &[String]) -> Result<String> {
+    let has_head = git
+        .query(&["rev-parse", "--verify", "-q", "HEAD"])
+        .is_some();
+    let mut diff = String::new();
+    for chunk in tracked.chunks(200) {
+        // Antes del primer commit no hay con qué comparar: lo preparado y lo
+        // que no, por separado.
+        let bases: &[&[&str]] = if has_head {
+            &[&["diff", "HEAD"]]
+        } else {
+            &[&["diff", "--cached"], &["diff"]]
+        };
+        for base in bases {
+            let mut args = vec!["--literal-pathspecs"];
+            args.extend(*base);
+            args.extend(DIFF_ARGS);
+            args.push("--");
+            args.extend(chunk.iter().map(String::as_str));
+            diff.push_str(&git.run(&args)?);
+        }
+    }
+    for path in untracked {
+        if diff.len() > MAX_DIFF {
+            break;
+        }
+        diff.push_str(&new_file(git.root(), path));
+    }
+    Ok(diff)
+}
+
+/// Un archivo que git aún no sigue, como un parche que lo crea.
+fn new_file(root: &Path, path: &str) -> String {
+    use std::io::Read;
+    let mut head = format!("diff --git a/{path} b/{path}\nnew file\n");
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(root.join(path))
+        .and_then(|f| f.take(MAX_DIFF as u64).read_to_end(&mut bytes));
+    if read.is_err() || bytes.contains(&0) {
+        head.push_str("(binario o ilegible)\n");
+        return head;
+    }
+    head.push_str(&format!("--- /dev/null\n+++ b/{path}\n"));
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        head.push('+');
+        head.push_str(line);
+        head.push('\n');
+    }
+    head
 }
 
 fn build_input(recent: &str, diff: &str, max: usize) -> String {
@@ -700,11 +771,33 @@ mod tests {
                 continue;
             }
             let started = Instant::now();
-            let message = generate(&r.git, agent, dir.path(), &AtomicBool::new(false));
+            let message = generate(
+                &r.git,
+                agent,
+                dir.path(),
+                &AtomicBool::new(false),
+                &Scope::All,
+            );
             println!("{} en {:?}: {message:?}", agent.label(), started.elapsed());
         }
         // El borrado de la sesión de OpenCode necesita que la carpeta siga ahí.
         std::thread::sleep(Duration::from_secs(3));
+    }
+
+    #[test]
+    fn describes_only_the_files_of_a_session() {
+        let r = crate::git::testing::Repo::new();
+        r.write("uno.rs", "1\n");
+        r.write("dos.rs", "1\n");
+        r.commit("inicio");
+        r.write("uno.rs", "2\n");
+        r.write("dos.rs", "2\n");
+        r.git.run(&["add", "uno.rs"]).unwrap();
+        r.write("nuevo.rs", "hola\n");
+        let diff = paths_diff(&r.git, &["uno.rs".into()], &["nuevo.rs".into()]).unwrap();
+        assert!(diff.contains("+2"), "{diff}");
+        assert!(diff.contains("+hola"));
+        assert!(!diff.contains("dos.rs"));
     }
 
     #[test]

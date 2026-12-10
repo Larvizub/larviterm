@@ -205,6 +205,12 @@ subagentes, y cada mensaje se indexa hasta 8 KB.
   traer o sincronizar. ⌘↩ en el mensaje hace commit.
 - Diferencias con preparar, quitar o descartar por archivo y por bloque.
 - Historial con grafo, commits sin subir y acciones: revertir, cherry-pick, rama.
+- **Sesiones**: los cambios separados por la sesión de agente que los hizo (Claude
+  Code, Codex, OpenCode o Kimi Code), según sus registros: lo que editó con sus
+  herramientas y lo que cambió mientras ejecutaba una orden. Eliges una sesión y el
+  commit (y la subida) lleva solo sus archivos; lo preparado y lo de las demás
+  sesiones no se toca. Un archivo que cambiaron dos sesiones sale como «compartido»
+  y se pregunta si incluirlo, y cada archivo se puede dejar fuera.
 - Ramas, conflictos, enmendar y forzar subida (siempre `--force-with-lease`).
 - Pull requests: crear el de la rama y ver sus comprobaciones; su tarjeta lleva a la
   sección de pull requests.

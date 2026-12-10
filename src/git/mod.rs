@@ -9,6 +9,7 @@ pub mod message;
 pub mod ops;
 pub mod pulls;
 pub mod review;
+pub mod sessions;
 pub mod status;
 
 use std::fmt;

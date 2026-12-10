@@ -3,6 +3,7 @@
 //! y la respuesta para GitHub sale ya redactada, para confirmarla.
 
 use super::*;
+use crate::ui::controls::check_box;
 
 /// Revisión de un agente, aislado: no se ve como una sesión.
 pub(super) enum AgentReview {
@@ -520,6 +521,7 @@ impl PullsPanel {
             .when(editable, |d| {
                 d.child(
                     check_box(("finding", id), included, theme)
+                        .mt(px(2.))
                         .tooltip(move |_, cx| tip(hint.clone(), cx))
                         .on_click(cx.listener(move |p, _, _, cx| {
                             cx.stop_propagation();
@@ -819,30 +821,6 @@ fn reply_label(reply: Reply) -> &'static str {
         Reply::RequestChanges => "Pedir cambios…",
         Reply::Comment => "Comentar…",
     }
-}
-
-fn check_box(id: impl Into<gpui::ElementId>, on: bool, theme: &Theme) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(15.))
-        .mt(px(2.))
-        .rounded(px(4.))
-        .border_1()
-        .cursor_pointer()
-        .map(|d| {
-            if on {
-                d.bg(hex(theme.accent))
-                    .border_color(hex(theme.accent))
-                    .child(icon(Icon::Check, 11., hex(theme.on_accent)))
-            } else {
-                d.border_color(hex(theme.border_strong))
-                    .hover(|s| s.bg(hex(theme.hover)))
-            }
-        })
 }
 
 /// La sugerencia de código, con sus primeras líneas.

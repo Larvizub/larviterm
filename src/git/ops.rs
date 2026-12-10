@@ -48,6 +48,45 @@ pub fn commit(git: &Git, message: &str, amend: bool) -> Result<()> {
     git.run_input(&args, message.as_bytes()).map(|_| ())
 }
 
+/// Commit solo de esas rutas, tal como están en disco: lo preparado de otras
+/// rutas sigue preparado y el resto no se toca. `untracked` son las que git
+/// aún no sigue (también deben ir en `paths`).
+pub fn commit_only(git: &Git, message: &str, paths: &[String], untracked: &[String]) -> Result<()> {
+    if paths.is_empty() {
+        return Err(GitError::new("No hay archivos para el commit."));
+    }
+    // Las rutas van por la entrada estándar, sin límite de longitud, y se toman
+    // al pie de la letra: `[id].tsx` no es un patrón.
+    let from_stdin = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+    if !untracked.is_empty() {
+        // `commit --only` solo acepta rutas que git ya conoce.
+        let mut args = vec!["--literal-pathspecs", "add"];
+        args.extend(from_stdin);
+        git.run_input(&args, &nul_list(untracked))?;
+    }
+    let mut args = vec!["--literal-pathspecs", "commit", "--only", "-m", message];
+    args.extend(from_stdin);
+    let result = git.run_input(&args, &nul_list(paths));
+    if result.is_err() && !untracked.is_empty() {
+        // Que un hook que falla no deje preparados archivos que no lo estaban.
+        let has_head = git
+            .query(&["rev-parse", "--verify", "-q", "HEAD"])
+            .is_some();
+        let mut args = if has_head {
+            vec!["--literal-pathspecs", "restore", "--staged"]
+        } else {
+            vec!["--literal-pathspecs", "rm", "-q", "--cached"]
+        };
+        args.extend(from_stdin);
+        let _ = git.run_input(&args, &nul_list(untracked));
+    }
+    result.map(|_| ())
+}
+
+fn nul_list(paths: &[String]) -> Vec<u8> {
+    paths.iter().flat_map(|p| p.bytes().chain([0])).collect()
+}
+
 pub fn last_message(git: &Git) -> Option<String> {
     git.query(&["log", "-1", "--format=%B"])
 }

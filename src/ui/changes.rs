@@ -1,20 +1,22 @@
 //! Panel de cambios: estado del repositorio, commits y sincronización.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, PathBuilder,
-    PromptLevel, ScrollHandle, SharedString, Subscription, UniformListScrollHandle, Window, canvas,
-    div, point, prelude::*, px, uniform_list,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment,
+    ListState, PathBuilder, PromptLevel, ScrollHandle, SharedString, Subscription,
+    UniformListScrollHandle, Window, canvas, div, list, point, prelude::*, px, uniform_list,
 };
 
 use super::components::{Ellipsis, agent_badge, icon, icon_button, short_path, tip};
 use super::controls::{
-    Kind, button, field, menu, menu_item, menu_row, menu_separator, segment, segmented, toggle,
+    Kind, button, check_box, field, menu, menu_item, menu_row, menu_separator, segment, segmented,
+    toggle,
 };
 use super::diff_view::{counts, when};
 use super::github_model::GithubModel;
@@ -30,16 +32,21 @@ use crate::git::GitError;
 use crate::git::diff::Source;
 use crate::git::github::{self, Auth, PullRequest};
 use crate::git::log::{Commit, Ref, Row};
-use crate::git::message::{self, Choice};
+use crate::git::message::{self, Choice, Scope};
 use crate::git::ops::{self, PullMode};
+use crate::git::sessions::{self as by_session, Group};
 use crate::git::status::{Area, Entry, Operation, Primary, Status, primary};
 use crate::platform;
+use crate::sessions::edits::{Tracker, WINDOW_MS};
 use crate::theme::{ActiveTheme, Theme, alpha, hex};
 
 const FILE_ROW: f32 = 28.0;
 const COMMIT_ROW: f32 = 46.0;
 const LANE: f32 = 12.0;
 const MAX_LANES: usize = 8;
+/// Cada cuánto se vuelven a leer los registros de los agentes con la pestaña
+/// de sesiones a la vista, aunque git no vea cambios.
+const SESSIONS_RESCAN: Duration = Duration::from_secs(10);
 
 pub enum ChangesEvent {
     Close,
@@ -60,6 +67,22 @@ pub enum ChangesEvent {
 enum Tab {
     Changes,
     History,
+    /// Los cambios separados por la sesión de agente que los hizo.
+    Sessions,
+}
+
+/// Grupo elegido en la pestaña de sesiones.
+#[derive(Clone, Debug, PartialEq)]
+enum Pick {
+    Session(String),
+    /// Lo que no hizo ninguna sesión.
+    Unowned,
+}
+
+#[derive(Clone)]
+enum SessionRow {
+    Group(usize),
+    File(usize, usize),
 }
 
 #[derive(Clone)]
@@ -96,6 +119,19 @@ pub struct ChangesPanel {
     files_scroll: UniformListScrollHandle,
     history_scroll: UniformListScrollHandle,
     error_scroll: ScrollHandle,
+    /// Cambios separados por sesión.
+    groups: Arc<Vec<Group>>,
+    /// Repositorio y revisión con que se calcularon.
+    groups_for: Option<(PathBuf, u64)>,
+    scanning: bool,
+    scan_again: bool,
+    last_scan: Option<Instant>,
+    tracker: Arc<Mutex<Tracker>>,
+    picked: Option<Pick>,
+    /// Archivos del grupo elegido que se dejan fuera del commit.
+    left_out: HashSet<String>,
+    session_rows: Vec<SessionRow>,
+    sessions_list: ListState,
 }
 
 impl EventEmitter<ChangesEvent> for ChangesPanel {}
@@ -110,6 +146,7 @@ impl ChangesPanel {
     pub fn new(
         repo: Entity<RepoModel>,
         github: Entity<GithubModel>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let message = cx.new(|cx| {
@@ -123,13 +160,19 @@ impl ChangesPanel {
                 cx,
             )
         });
-        cx.subscribe(&message, |p, _, event, cx| match event {
-            AreaEvent::Submit => p.submit(cx),
+        cx.subscribe_in(&message, window, |p, _, event, window, cx| match event {
+            AreaEvent::Submit => p.submit(window, cx),
             AreaEvent::Changed => cx.notify(),
             AreaEvent::Cancel => {}
         })
         .detach();
-        cx.observe(&repo, |_, _, cx| cx.notify()).detach();
+        cx.observe(&repo, |p, _, cx| {
+            if p.tab == Tab::Sessions {
+                p.scan_sessions(false, cx);
+            }
+            cx.notify()
+        })
+        .detach();
         cx.observe(&github, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&repo, |p, _, event, cx| {
             if let RepoEvent::Switched = event {
@@ -159,6 +202,16 @@ impl ChangesPanel {
             files_scroll: UniformListScrollHandle::new(),
             history_scroll: UniformListScrollHandle::new(),
             error_scroll: ScrollHandle::new(),
+            groups: Arc::default(),
+            groups_for: None,
+            scanning: false,
+            scan_again: false,
+            last_scan: None,
+            tracker: Arc::new(Mutex::new(Tracker::new(crate::usage::Sources::detect()))),
+            picked: None,
+            left_out: HashSet::new(),
+            session_rows: Vec::new(),
+            sessions_list: ListState::new(0, ListAlignment::Top, px(400.)),
         };
         panel.switch_repo(cx);
         panel.find_writers(cx);
@@ -228,6 +281,14 @@ impl ChangesPanel {
         self.writers_open = false;
         self.pr_form = None;
         self.error_expanded = false;
+        self.groups = Arc::default();
+        self.groups_for = None;
+        self.picked = None;
+        self.left_out.clear();
+        self.rebuild_session_rows();
+        if self.tab == Tab::Sessions {
+            self.scan_sessions(true, cx);
+        }
         cx.notify();
     }
 
@@ -244,11 +305,340 @@ impl ChangesPanel {
         cx.notify();
     }
 
+    fn show_sessions(&mut self, cx: &mut Context<Self>) {
+        self.tab = Tab::Sessions;
+        // Enmendar mezcla el último commit con lo nuevo: no es de una sesión.
+        if self.amend {
+            self.amend = false;
+            self.message.update(cx, |m, cx| m.set_text("", cx));
+        }
+        let stale = self
+            .last_scan
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(2));
+        self.scan_sessions(stale, cx);
+        cx.notify();
+    }
+
+    /// Con la pestaña de sesiones a la vista, vuelve a mirar los registros de
+    /// los agentes de vez en cuando.
+    pub fn poll(&mut self, cx: &mut Context<Self>) {
+        let due = self
+            .last_scan
+            .is_some_and(|t| t.elapsed() > SESSIONS_RESCAN);
+        if self.tab == Tab::Sessions && due {
+            self.scan_sessions(true, cx);
+        }
+    }
+
+    /// Reparte los cambios entre las sesiones, fuera del hilo de la interfaz.
+    fn scan_sessions(&mut self, force: bool, cx: &mut Context<Self>) {
+        let repo = self.repo.read(cx);
+        let (Some(git), Some(status)) = (repo.git.clone(), repo.status.clone()) else {
+            return;
+        };
+        let stamp = (git.root().to_path_buf(), repo.revision);
+        if !force && self.groups_for.as_ref() == Some(&stamp) {
+            return;
+        }
+        if self.scanning {
+            self.scan_again = true;
+            return;
+        }
+        self.scanning = true;
+        let tracker = self.tracker.clone();
+        cx.spawn(async move |this, cx| {
+            let groups = cx
+                .background_executor()
+                .spawn(async move {
+                    let now = chrono::Utc::now().timestamp_millis();
+                    let root = git.root();
+                    let touched = tracker
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .scan(root, now);
+                    let committed = by_session::last_commits(&git, now - WINDOW_MS);
+                    by_session::group(&status, root, &touched, &committed, |p| {
+                        by_session::modified(root, p)
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |p, cx| {
+                p.scanning = false;
+                p.last_scan = Some(Instant::now());
+                if p.root.as_ref() == Some(&stamp.0) {
+                    p.set_groups(groups, stamp);
+                }
+                if std::mem::take(&mut p.scan_again) {
+                    p.scan_sessions(false, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_groups(&mut self, groups: Vec<Group>, stamp: (PathBuf, u64)) {
+        self.groups_for = Some(stamp);
+        if *self.groups == groups {
+            return;
+        }
+        self.groups = Arc::new(groups);
+        match self.picked_group().cloned() {
+            Some(g) => self.left_out.retain(|p| g.paths.contains(p)),
+            None => {
+                self.picked = None;
+                self.left_out.clear();
+            }
+        }
+        self.rebuild_session_rows();
+    }
+
+    fn rebuild_session_rows(&mut self) {
+        self.session_rows.clear();
+        for (g, group) in self.groups.iter().enumerate() {
+            self.session_rows.push(SessionRow::Group(g));
+            self.session_rows
+                .extend((0..group.paths.len()).map(|f| SessionRow::File(g, f)));
+        }
+        // Una actualización en segundo plano no mueve la lista.
+        let top = self.sessions_list.logical_scroll_top();
+        self.sessions_list.reset(self.session_rows.len());
+        if top.item_ix < self.session_rows.len() {
+            self.sessions_list.scroll_to(top);
+        }
+    }
+
+    fn is_picked(&self, group: &Group) -> bool {
+        match (&self.picked, group.key()) {
+            (Some(Pick::Session(k)), Some(key)) => k == key,
+            (Some(Pick::Unowned), None) => true,
+            _ => false,
+        }
+    }
+
+    fn picked_group(&self) -> Option<&Group> {
+        self.groups.iter().find(|g| self.is_picked(g))
+    }
+
+    fn pick(&mut self, group: usize, cx: &mut Context<Self>) {
+        let Some(g) = self.groups.get(group) else {
+            return;
+        };
+        let picked = self.is_picked(g);
+        self.picked = match g.key() {
+            _ if picked => None,
+            Some(key) => Some(Pick::Session(key.to_string())),
+            None => Some(Pick::Unowned),
+        };
+        self.left_out.clear();
+        cx.notify();
+    }
+
+    /// En la pestaña de sesiones, el commit es solo del grupo elegido.
+    fn session_mode(&self, s: &Status) -> bool {
+        self.tab == Tab::Sessions && !s.is_clean() && !self.amend
+    }
+
+    /// El grupo elegido y sus archivos marcados que siguen cambiados.
+    fn selection(&self, s: &Status) -> Option<(Group, Vec<String>)> {
+        let group = self.picked_group()?.clone();
+        let changed: HashSet<&str> = s.entries.iter().map(|e| e.path.as_str()).collect();
+        let included = group
+            .paths
+            .iter()
+            .filter(|p| !self.left_out.contains(*p) && changed.contains(p.as_str()))
+            .cloned()
+            .collect();
+        Some((group, included))
+    }
+
+    /// Lo que describe «Redactar»: en la pestaña de sesiones, solo lo elegido.
+    fn scope(&self, cx: &App) -> Option<Scope> {
+        let s = self.status(cx)?;
+        if !self.session_mode(&s) {
+            return Some(Scope::All);
+        }
+        let (_, included) = self.selection(&s)?;
+        let untracked: HashSet<&str> = s
+            .in_area(Area::Untracked)
+            .map(|e| e.path.as_str())
+            .collect();
+        let (untracked, tracked) = included
+            .into_iter()
+            .partition(|p| untracked.contains(p.as_str()));
+        Some(Scope::Paths { tracked, untracked })
+    }
+
+    /// Commit (y subida) solo de los archivos marcados del grupo elegido.
+    fn commit_session(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.message.read(cx).text().trim().to_string();
+        let Some(s) = self.status(cx) else { return };
+        let Some((group, included)) = self.selection(&s) else {
+            return;
+        };
+        if text.is_empty() || included.is_empty() || by_session::has_conflict(&s, &included) {
+            return;
+        }
+        let shared: Vec<String> = included
+            .iter()
+            .filter(|p| group.shared.contains(p))
+            .cloned()
+            .collect();
+        if shared.is_empty() {
+            return self.confirm_push(text, included, push, window, cx);
+        }
+        let others: Vec<String> = self
+            .groups
+            .iter()
+            .filter(|g| !self.is_picked(g) && g.paths.iter().any(|p| shared.contains(p)))
+            .filter_map(|g| g.owner.as_ref().map(|o| format!("«{}»", o.label)))
+            .collect();
+        let who = if others.is_empty() {
+            "otra sesión".to_string()
+        } else {
+            others.join(", ")
+        };
+        let (title, answers, detail) = match shared.as_slice() {
+            [one] => (
+                format!("«{}» también tiene cambios de otra sesión", short_path(one)),
+                ["Incluirlo", "Dejarlo fuera", "Cancelar"],
+                format!(
+                    "También lo cambió {who}. El archivo va entero en el commit: si lo \
+                     incluyes, esos cambios se suben con este; si lo dejas fuera, sigue \
+                     pendiente."
+                ),
+            ),
+            many => (
+                format!(
+                    "{} archivos también tienen cambios de otra sesión",
+                    many.len()
+                ),
+                ["Incluirlos", "Dejarlos fuera", "Cancelar"],
+                format!(
+                    "También los cambió {who}. Cada archivo va entero en el commit: si \
+                     los incluyes, esos cambios se suben con este; si los dejas fuera, \
+                     siguen pendientes."
+                ),
+            ),
+        };
+        self.ask(
+            PromptLevel::Warning,
+            title,
+            &detail,
+            &answers,
+            move |p, choice, window, cx| match choice {
+                0 => p.confirm_push(text, included, push, window, cx),
+                1 => {
+                    let rest: Vec<String> = included
+                        .into_iter()
+                        .filter(|f| !shared.contains(f))
+                        .collect();
+                    if !rest.is_empty() {
+                        p.confirm_push(text, rest, push, window, cx);
+                    }
+                }
+                _ => {}
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Git sube la rama entera: se avisa si van también otros commits, y antes
+    /// de subir a la rama principal si así se configuró.
+    fn confirm_push(
+        &mut self,
+        text: String,
+        paths: Vec<String>,
+        push: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.status(cx) else { return };
+        let branch = s.head.branch.clone().unwrap_or_default();
+        let main = matches!(branch.as_str(), "main" | "master")
+            && Settings::get(cx).config.git.confirm_main_push;
+        let ahead = s.head.ahead;
+        if !push || (!main && ahead == 0) {
+            return self.run_session_commit(text, paths, push, cx);
+        }
+        let pending = match ahead {
+            1 => "1 commit que ya tenías sin subir".to_string(),
+            n => format!("{n} commits que ya tenías sin subir"),
+        };
+        let (title, detail) = match (main, ahead) {
+            (true, 0) => (
+                format!("¿Subir a «{branch}»?"),
+                "Es la rama principal del repositorio.".to_string(),
+            ),
+            (true, _) => (
+                format!("¿Subir a «{branch}»?"),
+                format!(
+                    "Es la rama principal del repositorio. Con este commit sube también {pending}."
+                ),
+            ),
+            (false, _) => (
+                "¿Subir también los commits pendientes?".to_string(),
+                format!("Git sube la rama entera: con este commit va también {pending}."),
+            ),
+        };
+        self.ask(
+            PromptLevel::Info,
+            title,
+            &detail,
+            &["Subir", "Solo commit", "Cancelar"],
+            move |p, choice, _, cx| match choice {
+                0 => p.run_session_commit(text, paths, true, cx),
+                1 => p.run_session_commit(text, paths, false, cx),
+                _ => {}
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn run_session_commit(
+        &mut self,
+        text: String,
+        paths: Vec<String>,
+        push: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.status(cx) else { return };
+        let (paths, untracked) = by_session::commit_paths(&s, &paths);
+        let message = self.message.clone();
+        let panel = cx.entity().downgrade();
+        self.repo.update(cx, |r, cx| {
+            r.run(
+                "Creando commit…",
+                move |git| ops::commit_only(git, &text, &paths, &untracked),
+                move |r, _, cx| {
+                    message.update(cx, |m, cx| m.set_text("", cx));
+                    let _ = panel.update(cx, |p, cx| {
+                        p.picked = None;
+                        p.left_out.clear();
+                        cx.notify();
+                        if push {
+                            p.push_after_commit(cx);
+                        }
+                    });
+                    if !push {
+                        r.notice("Commit creado con los cambios de la sesión", cx);
+                    }
+                },
+                cx,
+            )
+        });
+    }
+
     // --- Acciones -------------------------------------------------------------
 
     /// ⌘↩ en el mensaje: lo mismo que el botón principal.
-    fn submit(&mut self, cx: &mut Context<Self>) {
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.status(cx) else { return };
+        if self.session_mode(&s) {
+            return self.commit_session(can_push(&s), window, cx);
+        }
         if self.amend || primary(&s) == Primary::Commit {
             self.commit(false, cx);
         } else if primary(&s) == Primary::StageAll {
@@ -533,18 +923,21 @@ impl ChangesPanel {
         if self.generating.is_some() {
             return;
         }
+        let Some(scope) = self.scope(cx) else { return };
         let cancel = Arc::new(AtomicBool::new(false));
         self.generating = Some((agent, cancel.clone()));
         cx.notify();
         let root = git.root().to_path_buf();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn({
-                    let cancel = cancel.clone();
-                    async move { message::generate(&git, agent, &config::data_dir(), &cancel) }
-                })
-                .await;
+            let result =
+                cx.background_executor()
+                    .spawn({
+                        let cancel = cancel.clone();
+                        async move {
+                            message::generate(&git, agent, &config::data_dir(), &cancel, &scope)
+                        }
+                    })
+                    .await;
             let _ = this.update(cx, |p, cx| {
                 p.generating = None;
                 if cancel.load(Ordering::Relaxed) {
@@ -889,6 +1282,21 @@ impl ChangesPanel {
                     .child(
                         segment("tab-history", "Historial", self.tab == Tab::History, &theme)
                             .on_click(cx.listener(|p, _, _, cx| p.show_history(cx))),
+                    )
+                    .child(
+                        segment(
+                            "tab-sessions",
+                            "Sesiones",
+                            self.tab == Tab::Sessions,
+                            &theme,
+                        )
+                        .tooltip(|_, cx| {
+                            tip(
+                                "Los cambios separados por la sesión de agente que los hizo".into(),
+                                cx,
+                            )
+                        })
+                        .on_click(cx.listener(|p, _, _, cx| p.show_sessions(cx))),
                     ),
             )
             .when(self.tab == Tab::History, |d| {
@@ -919,7 +1327,12 @@ impl ChangesPanel {
         let busy = self.repo.read(cx).busy.is_some();
         let has_text = !self.message.read(cx).text().trim().is_empty();
         let ai = Settings::get(cx).config.git.ai_messages && !self.writers.is_empty();
-        let can_generate = ai && !s.is_clean() && self.generating.is_none();
+        let session_mode = self.session_mode(s);
+        let selection = session_mode.then(|| self.selection(s)).flatten();
+        let can_generate = ai
+            && !s.is_clean()
+            && self.generating.is_none()
+            && (!session_mode || selection.as_ref().is_some_and(|(_, f)| !f.is_empty()));
         let action = if self.amend {
             Primary::Commit
         } else {
@@ -948,6 +1361,12 @@ impl ChangesPanel {
             ),
             Primary::UpToDate => ("Todo al día".into(), false),
         };
+        let push = can_push(s);
+        let (text, enabled) = if session_mode {
+            session_button(s, selection.as_ref().map(|(_, f)| f.len()), has_text, push)
+        } else {
+            (text, enabled)
+        };
         let enabled = enabled && !busy;
         let writing = !s.is_clean() || self.amend;
         div()
@@ -967,6 +1386,11 @@ impl ChangesPanel {
                         .when(ai, |d| d.child(self.draft_button(can_generate, cx))),
                 )
             })
+            .children(
+                selection
+                    .as_ref()
+                    .map(|(group, _)| picked_chip(group, &theme)),
+            )
             .child(
                 div()
                     .relative()
@@ -977,7 +1401,12 @@ impl ChangesPanel {
                             .flex_1()
                             .min_w_0()
                             .rounded_r(px(0.))
-                            .when(enabled, |d| {
+                            .when(enabled && session_mode, |d| {
+                                d.on_click(
+                                    cx.listener(move |p, _, w, cx| p.commit_session(push, w, cx)),
+                                )
+                            })
+                            .when(enabled && !session_mode, |d| {
                                 d.on_click(cx.listener(move |p, _, w, cx| match action {
                                     Primary::StageAll => p.stage_all(cx),
                                     Primary::Commit => p.commit(false, cx),
@@ -1004,6 +1433,7 @@ impl ChangesPanel {
                             s,
                             has_text && !busy,
                             busy,
+                            selection.as_ref().is_some_and(|(_, f)| !f.is_empty()),
                             cx,
                         )))
                     }),
@@ -1151,8 +1581,10 @@ impl ChangesPanel {
         s: &Status,
         can_commit: bool,
         busy: bool,
+        picked: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let session_mode = self.session_mode(s);
         let theme = cx.theme().clone();
         let has_commits = s.head.oid.is_some();
         let has_remote = !s.remotes.is_empty();
@@ -1184,31 +1616,49 @@ impl ChangesPanel {
                 p.menu_open = false;
                 cx.notify();
             }))
-            .child(item(
-                "m-commit",
-                "Commit",
-                can_commit && staged,
-                cx,
-                |p, _, cx| p.commit(false, cx),
-            ))
-            .child(item(
-                "m-commit-push",
-                push_label,
-                can_commit && has_remote && (!s.is_clean() || self.amend),
-                cx,
-                |p, _, cx| p.commit(true, cx),
-            ))
-            .child(item(
-                "m-amend",
-                if self.amend {
-                    "Dejar de enmendar"
-                } else {
-                    "Enmendar el último commit"
-                },
-                has_commits && !busy,
-                cx,
-                |p, w, cx| p.toggle_amend(w, cx),
-            ))
+            .when(session_mode, |d| {
+                d.child(item(
+                    "m-session-commit",
+                    "Commit de la selección",
+                    can_commit && picked,
+                    cx,
+                    |p, w, cx| p.commit_session(false, w, cx),
+                ))
+                .child(item(
+                    "m-session-push",
+                    "Commit y subir la selección",
+                    can_commit && picked && can_push(s),
+                    cx,
+                    |p, w, cx| p.commit_session(true, w, cx),
+                ))
+            })
+            .when(!session_mode, |d| {
+                d.child(item(
+                    "m-commit",
+                    "Commit",
+                    can_commit && staged,
+                    cx,
+                    |p, _, cx| p.commit(false, cx),
+                ))
+                .child(item(
+                    "m-commit-push",
+                    push_label,
+                    can_commit && has_remote && (!s.is_clean() || self.amend),
+                    cx,
+                    |p, _, cx| p.commit(true, cx),
+                ))
+                .child(item(
+                    "m-amend",
+                    if self.amend {
+                        "Dejar de enmendar"
+                    } else {
+                        "Enmendar el último commit"
+                    },
+                    has_commits && !busy,
+                    cx,
+                    |p, w, cx| p.toggle_amend(w, cx),
+                ))
+            })
             .child(menu_separator(&theme))
             .child(item(
                 "m-push",
@@ -1738,6 +2188,277 @@ impl ChangesPanel {
             .into_any_element()
     }
 
+    fn session_rows(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(s) = self.status(cx) else {
+            return div().into_any_element();
+        };
+        match self.session_rows.get(ix).cloned() {
+            Some(SessionRow::Group(g)) => self.group_row(g, &s, &theme, cx),
+            Some(SessionRow::File(g, f)) => self.group_file_row(g, f, &s, &theme, cx),
+            None => div().into_any_element(),
+        }
+    }
+
+    fn group_row(&self, g: usize, s: &Status, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(group) = self.groups.get(g) else {
+            return div().into_any_element();
+        };
+        let picked = self.is_picked(group);
+        let (added, removed) = s
+            .entries
+            .iter()
+            .filter(|e| group.paths.contains(&e.path))
+            .fold((0, 0), |(a, r), e| {
+                (a + e.added.unwrap_or(0), r + e.removed.unwrap_or(0))
+            });
+        let files = files_label(group.paths.len());
+        let (title, meta) = match &group.owner {
+            Some(o) => (
+                o.label.clone(),
+                format!(
+                    "{} · {} · {files}",
+                    o.kind.label(),
+                    when(group.updated_ms / 1000)
+                ),
+            ),
+            None => (
+                "Sin sesión".to_string(),
+                format!("A mano o sin registro de un agente · {files}"),
+            ),
+        };
+        let hint: SharedString = if picked {
+            "Quitar la selección".into()
+        } else {
+            "Elegir para hacer commit y subir solo estos cambios".into()
+        };
+        div()
+            .w_full()
+            .px(px(8.))
+            .pt(px(if g == 0 { 2. } else { 8. }))
+            .pb(px(2.))
+            .child(
+                div()
+                    .id(("session-group", g))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .cursor_pointer()
+                    .map(|d| {
+                        if picked {
+                            d.bg(alpha(theme.accent, 0.1))
+                                .border_color(alpha(theme.accent, 0.45))
+                        } else {
+                            d.border_color(gpui::transparent_black())
+                                .hover(|s| s.bg(hex(theme.hover)))
+                        }
+                    })
+                    .tooltip(move |_, cx| tip(hint.clone(), cx))
+                    .child(radio(picked, theme))
+                    .child(match &group.owner {
+                        Some(o) => agent_badge(o.kind, px(18.), theme).into_any_element(),
+                        None => div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.))
+                            .rounded(px(5.))
+                            .bg(theme.wash(0.08))
+                            .child(icon(Icon::User, 12., hex(theme.muted)))
+                            .into_any_element(),
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .ellipsis()
+                                    .text_size(px(12.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(label(title)),
+                            )
+                            .child(
+                                div()
+                                    .ellipsis()
+                                    .text_size(px(11.))
+                                    .text_color(hex(theme.muted))
+                                    .child(label(meta)),
+                            ),
+                    )
+                    .child(counts(added, removed, theme))
+                    .on_click(cx.listener(move |p, _, _, cx| p.pick(g, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn group_file_row(
+        &self,
+        g: usize,
+        f: usize,
+        s: &Status,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((group, path)) = self
+            .groups
+            .get(g)
+            .and_then(|gr| Some((gr, gr.paths.get(f)?)))
+        else {
+            return div().into_any_element();
+        };
+        let entries: Vec<&Entry> = s.entries.iter().filter(|e| &e.path == path).collect();
+        // Lo de disco primero: es lo que entra en el commit.
+        let entry = entries
+            .iter()
+            .find(|e| e.area != Area::Staged)
+            .or(entries.first())
+            .copied();
+        let picked = self.is_picked(group);
+        let included = !self.left_out.contains(path);
+        let (dir, name) = match path.rsplit_once('/') {
+            Some((d, n)) => (d.to_string(), n.to_string()),
+            None => (String::new(), path.clone()),
+        };
+        let code = entry.map(|e| e.code).unwrap_or('·');
+        let color = match code {
+            'A' | '?' => theme.good,
+            'D' => theme.critical,
+            'U' => theme.warning,
+            'R' | 'C' => theme.series[1],
+            _ => theme.warning,
+        };
+        let (image, tint) = super::files::glyph(&name, false, false);
+        let (added, removed) = entries.iter().fold((0, 0), |(a, r), e| {
+            (a + e.added.unwrap_or(0), r + e.removed.unwrap_or(0))
+        });
+        let source = entry.map(|e| match e.area {
+            Area::Staged => Source::Staged(Some(e.path.clone())),
+            Area::Untracked => Source::Untracked(e.path.clone()),
+            _ => Source::Unstaged(Some(e.path.clone())),
+        });
+        let shared = group.shared.contains(path);
+        let by_command = group.by_command.contains(path);
+        let others: Vec<String> = self
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(i, other)| *i != g && other.paths.contains(path))
+            .map(|(_, other)| match &other.owner {
+                Some(o) => format!("«{}»", o.label),
+                None => "otra sesión".into(),
+            })
+            .collect();
+        let shared_hint: SharedString = format!("También lo cambió {}", others.join(", ")).into();
+        let title: SharedString = path.clone().into();
+        let toggled = path.clone();
+        div()
+            .id(("session-file", g * 100_000 + f))
+            .w_full()
+            .h(px(FILE_ROW))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(if picked { 20. } else { 44. }))
+            .pr(px(14.))
+            .cursor_pointer()
+            .hover(|s| s.bg(hex(theme.hover)))
+            .text_size(px(12.))
+            .when(picked && !included, |d| d.opacity(0.5))
+            .when(picked, |d| {
+                d.child(
+                    check_box(("session-include", g * 100_000 + f), included, theme)
+                        .tooltip(move |_, cx| {
+                            tip(
+                                if included {
+                                    "Dejar fuera del commit".into()
+                                } else {
+                                    "Incluir en el commit".into()
+                                },
+                                cx,
+                            )
+                        })
+                        .on_click(cx.listener(move |p, _, _, cx| {
+                            cx.stop_propagation();
+                            if !p.left_out.remove(&toggled) {
+                                p.left_out.insert(toggled.clone());
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .w(px(12.))
+                    .flex_none()
+                    .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(hex(color))
+                    .child(if code == '?' { 'N' } else { code }.to_string()),
+            )
+            .child(icon(image, 14., tint.color(theme)))
+            .child(
+                div()
+                    .ellipsis()
+                    .when(code == 'D', |d| d.line_through().text_color(hex(theme.muted)))
+                    .child(label(name)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .ellipsis()
+                    .text_size(px(11.))
+                    .text_color(hex(theme.faint))
+                    .child(label(dir)),
+            )
+            .when(by_command, |d| {
+                d.child(
+                    div()
+                        .id(("session-command", g * 100_000 + f))
+                        .flex_none()
+                        .child(icon(Icon::Terminal, 12., hex(theme.faint)))
+                        .tooltip(|_, cx| {
+                            tip(
+                                "No lo editó con sus herramientas: cambió mientras la sesión ejecutaba una orden".into(),
+                                cx,
+                            )
+                        }),
+                )
+            })
+            .when(shared, |d| {
+                d.child(
+                    div()
+                        .id(("session-shared", g * 100_000 + f))
+                        .flex_none()
+                        .px(px(5.))
+                        .rounded(px(4.))
+                        .bg(alpha(theme.warning, 0.14))
+                        .text_size(px(10.))
+                        .text_color(hex(theme.warning))
+                        .child("compartido")
+                        .tooltip(move |_, cx| tip(shared_hint.clone(), cx)),
+                )
+            })
+            .child(counts(added, removed, theme))
+            .when_some(source, |d, source| {
+                d.on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ChangesEvent::OpenDiff {
+                        source: source.clone(),
+                        title: title.clone(),
+                        commit: None,
+                    })
+                }))
+            })
+            .into_any_element()
+    }
+
     fn pr_section(&self, s: &Status, cx: &mut Context<Self>) -> Option<AnyElement> {
         let repo = self.repo.read(cx);
         repo.slug.as_ref()?;
@@ -1902,6 +2623,17 @@ impl Render for ChangesPanel {
                 &self.files_scroll,
             )
             .into_any_element(),
+            Tab::Sessions if s.is_clean() => empty("No hay cambios pendientes."),
+            Tab::Sessions if self.groups_for.is_none() => empty("Buscando qué cambió cada sesión…"),
+            Tab::Sessions => with_scrollbar(
+                list(self.sessions_list.clone(), cx.processor(Self::session_rows))
+                    .flex_1()
+                    .min_h_0()
+                    .w_full(),
+                "sessions-bar",
+                &self.sessions_list,
+            )
+            .into_any_element(),
             Tab::History if commits == 0 => empty("Todavía no hay commits."),
             Tab::History => with_scrollbar(
                 uniform_list("history", commits, cx.processor(Self::history_rows))
@@ -1922,6 +2654,84 @@ impl Render for ChangesPanel {
             .children(self.pr_section(&s, cx))
             .child(self.account_bar(cx))
     }
+}
+
+/// Texto y estado del botón principal en la pestaña de sesiones.
+fn session_button(s: &Status, picked: Option<usize>, has_text: bool, push: bool) -> (String, bool) {
+    if s.count(Area::Conflict) > 0 {
+        return ("Resuelve los conflictos".into(), false);
+    }
+    if let Some(op) = s.operation {
+        return (format!("{} en curso", op.label()), false);
+    }
+    match picked {
+        None => ("Elige una sesión".into(), false),
+        Some(0) => ("No hay archivos marcados".into(), false),
+        Some(n) if push => (format!("Commit y subir · {}", files_label(n)), has_text),
+        Some(n) => (format!("Commit · {}", files_label(n)), has_text),
+    }
+}
+
+fn files_label(n: usize) -> String {
+    if n == 1 {
+        "1 archivo".into()
+    } else {
+        format!("{n} archivos")
+    }
+}
+
+/// De qué sesión es el commit que se va a hacer.
+fn picked_chip(group: &Group, theme: &Theme) -> impl IntoElement + use<> {
+    let (badge, text) = match &group.owner {
+        Some(o) => (
+            agent_badge(o.kind, px(14.), theme).into_any_element(),
+            o.label.clone(),
+        ),
+        None => (
+            icon(Icon::User, 12., hex(theme.muted)).into_any_element(),
+            "Sin sesión".to_string(),
+        ),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .min_w_0()
+        .text_size(px(11.))
+        .text_color(hex(theme.muted))
+        .child(div().flex_none().child("Solo"))
+        .child(badge)
+        .child(
+            div()
+                .ellipsis()
+                .text_color(hex(theme.text))
+                .child(label(text)),
+        )
+}
+
+/// Botón de opción: el grupo elegido para el commit.
+fn radio(on: bool, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(14.))
+        .rounded_full()
+        .border_1()
+        .border_color(hex(if on {
+            theme.accent
+        } else {
+            theme.border_strong
+        }))
+        .when(on, |d| {
+            d.child(div().size(px(6.)).rounded_full().bg(hex(theme.accent)))
+        })
+}
+
+/// Hay adónde subir la rama actual.
+fn can_push(s: &Status) -> bool {
+    !s.remotes.is_empty() && s.head.branch.is_some()
 }
 
 fn pr_card(

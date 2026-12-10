@@ -115,6 +115,30 @@ pub fn segment(
         .child(label.into())
 }
 
+/// Casilla de verificación.
+pub fn check_box(id: impl Into<ElementId>, on: bool, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(15.))
+        .rounded(px(4.))
+        .border_1()
+        .cursor_pointer()
+        .map(|d| {
+            if on {
+                d.bg(hex(theme.accent))
+                    .border_color(hex(theme.accent))
+                    .child(icon(Icon::Check, 11., hex(theme.on_accent)))
+            } else {
+                d.border_color(hex(theme.border_strong))
+                    .hover(|s| s.bg(hex(theme.hover)))
+            }
+        })
+}
+
 /// Caja con borde para alojar un campo de texto.
 pub fn field(theme: &Theme) -> Div {
     div()
