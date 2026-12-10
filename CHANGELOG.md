@@ -1,5 +1,10 @@
 # Registro de cambios
 
+## 0.17.0
+
+- El panel de cambios tiene una pestaña «Sesiones», al lado de «Historial»: los cambios del repositorio separados por la sesión de agente que los hizo (Claude Code, Codex, OpenCode o Kimi Code), según sus registros locales. Cuenta lo que editó con sus herramientas y lo que cambió mientras ejecutaba una orden de terminal (marcado con ›_). Lo que no hizo ninguna sesión va en «Sin sesión».
+- Eliges una sesión y el commit, y la subida, llevan solo sus archivos: lo preparado y lo de las demás sesiones no se toca. Cada archivo se puede dejar fuera, y «Redactar» describe solo los de la sesión elegida. Si otra sesión cambió el mismo archivo, sale como «compartido» y se pregunta si incluirlo; si ya tenías commits sin subir, avisa de que también se suben.
+
 ## 0.16.1
 
 - Con el mapa del código visible, el editor ya no muestra la barra de desplazamiento vertical: el mapa ya indica dónde estás y se arrastra igual. El mapa ocupa ahora su hueco, pegado al borde derecho. Si quitas el mapa o el panel es demasiado estrecho para mostrarlo, la barra vuelve.
