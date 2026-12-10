@@ -63,17 +63,17 @@ pub fn relative(root: &Path, path: &Path) -> Option<String> {
 /// Cuándo entró en un commit de la rama, por última vez, cada ruta cambiada
 /// desde `since_ms`.
 pub fn last_commits(git: &Git, since_ms: i64) -> HashMap<String, i64> {
-    let since = format!("--since=@{}", since_ms.max(0) / 1000);
-    git.run(&[
-        "log",
-        "--no-renames",
-        "--name-only",
-        "--format=%x01%ct",
-        &since,
-        "HEAD",
-    ])
-    .map(|text| parse_log(&text))
-    .unwrap_or_default()
+    let mut args = vec!["log", "--no-renames", "--name-only", "--format=%x01%ct"];
+    // Con zona horaria, git lo toma como un instante exacto. Sin ella, `@0` lo
+    // interpreta como «ahora».
+    let since = format!("--since=@{} +0000", since_ms / 1000);
+    if since_ms > 0 {
+        args.push(&since);
+    }
+    args.push("HEAD");
+    git.run(&args)
+        .map(|text| parse_log(&text))
+        .unwrap_or_default()
 }
 
 fn parse_log(text: &str) -> HashMap<String, i64> {
@@ -432,6 +432,9 @@ mod tests {
         let times = last_commits(&r.git, 0);
         assert_eq!(times.len(), 2);
         assert!(times["a.txt"] >= times["b.txt"]);
+        let now = chrono::Utc::now().timestamp_millis();
+        assert_eq!(last_commits(&r.git, now - 86_400_000), times);
+        assert!(last_commits(&r.git, now + 86_400_000).is_empty());
         // Sin commits todavía no falla.
         assert!(last_commits(&Repo::new().git, 0).is_empty());
         let parsed = parse_log("\u{1}20\n\nx.rs\ny z.rs\n\u{1}10\n\nx.rs\n");
