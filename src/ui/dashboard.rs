@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::components::{
-    Ellipsis, agent_badge, dot, format_cost, format_span, format_tokens, group, icon_button,
+    Ellipsis, agent_badge, dot, format_cost, format_span, format_tokens, group, icon, icon_button,
     short_path, tip,
 };
 use super::controls::{segment, segmented};
@@ -142,7 +142,7 @@ impl Dashboard {
         }
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn header(&self, report: Option<&Report>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let filter = self.usage.read(cx).filter.clone();
         let progress = self.usage.read(cx).progress;
@@ -160,8 +160,8 @@ impl Dashboard {
                 },
             )
         });
-        let metrics = [(Metric::Cost, "Costo"), (Metric::Tokens, "Tokens")].map(|(m, label)| {
-            segment(("metric", m as usize), label, m == self.metric, &theme).on_click(cx.listener(
+        let metrics = [(Metric::Cost, "Costo"), (Metric::Tokens, "Tokens")].map(|(m, text)| {
+            segment(("metric", m as usize), text, m == self.metric, &theme).on_click(cx.listener(
                 move |d, _, _, cx| {
                     d.metric = m;
                     cx.notify();
@@ -169,35 +169,64 @@ impl Dashboard {
             ))
         });
 
+        let mut subtitle = report.map(period).unwrap_or_default();
+        if let Some(p) = progress {
+            let pct = p * 100.0;
+            subtitle = if subtitle.is_empty() {
+                format!("Indexando registros… {pct:.0}%")
+            } else {
+                format!("{subtitle} · indexando registros… {pct:.0}%")
+            };
+        }
+        let has_subtitle = !subtitle.is_empty();
+        // Todos los filtros juntos y fuera del desplazamiento: siempre a mano.
+        let filters = report.map(|r| self.agent_filters(r, cx));
+
         div()
             .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(12.))
+            .flex_col()
+            .gap(px(14.))
             .child(
                 div()
-                    .text_size(px(20.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Uso de agentes"),
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(20.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("Uso de agentes"),
+                            )
+                            .when(has_subtitle, |d| {
+                                d.child(
+                                    div()
+                                        .ellipsis()
+                                        .text_size(px(12.))
+                                        .text_color(hex(theme.muted))
+                                        .child(label(subtitle)),
+                                )
+                            }),
+                    )
+                    .child(segmented(&theme).children(metrics))
+                    .child(segmented(&theme).children(ranges))
+                    .child(
+                        icon_button(
+                            "stats-close",
+                            Icon::Close,
+                            "Volver a las terminales",
+                            &theme,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DashboardEvent::Close))),
+                    ),
             )
-            .children(progress.map(|p| {
-                div()
-                    .text_size(px(12.))
-                    .text_color(hex(theme.muted))
-                    .child(format!("Indexando registros… {:.0}%", p * 100.0))
-            }))
-            .child(div().flex_1())
-            .child(segmented(&theme).children(metrics))
-            .child(segmented(&theme).children(ranges))
-            .child(
-                icon_button(
-                    "stats-close",
-                    Icon::Close,
-                    "Volver a las terminales",
-                    &theme,
-                )
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(DashboardEvent::Close))),
-            )
+            .children(filters)
     }
 
     fn agent_filters(&self, report: &Report, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -220,6 +249,7 @@ impl Dashboard {
             let selected = filter.agent == value;
             let usage = self.usage.clone();
             let range = filter.range;
+            let hover = hex(theme.hover);
             div()
                 .id(("agent-filter", id))
                 .flex()
@@ -237,7 +267,8 @@ impl Dashboard {
                     theme.border_strong
                 }))
                 .text_color(hex(if selected { theme.text } else { theme.muted }))
-                .hover(|s| s.bg(hex(theme.hover)))
+                .when(selected, |d| d.bg(hex(theme.raised)))
+                .hover(move |s| s.bg(hover))
                 .children(agent.map(|a| dot(theme.series_color(a), 7.)))
                 .child(name.to_string())
                 .on_click(move |_, _, cx| {
@@ -264,13 +295,19 @@ impl Dashboard {
     fn kpis(&self, r: &Report, theme: &Theme) -> impl IntoElement + use<> {
         let t = &r.totals;
         let prev = r.previous.as_ref();
-        let cost_note = if t.unpriced_tokens > 0 {
-            format!(
-                "Estimado a precio de API. {} tokens sin precio no se incluyen: añádelo en Configuración → Agentes.",
-                format_tokens(t.unpriced_tokens)
+        let (cost_note, cost_footer) = if t.unpriced_tokens > 0 {
+            let unpriced = format_tokens(t.unpriced_tokens);
+            (
+                format!(
+                    "Estimado a precio de API. {unpriced} tokens sin precio no se incluyen: añádelo en Configuración → Agentes."
+                ),
+                format!("Sin contar {unpriced} tokens sin precio"),
             )
         } else {
-            "Estimado a precio de API; con un plan de suscripción no es lo que pagas.".into()
+            (
+                "Estimado a precio de API; con un plan de suscripción no es lo que pagas.".into(),
+                "Estimado a precio de API".into(),
+            )
         };
         let hit = t.cache_hit();
         div()
@@ -282,6 +319,7 @@ impl Dashboard {
                 format_cost(t.cost),
                 delta(t, prev, |t| t.cost),
                 cost_note,
+                footnote(cost_footer, theme),
                 theme,
             ))
             .child(kpi(
@@ -295,13 +333,25 @@ impl Dashboard {
                     format_tokens(t.cache_read),
                     format_tokens(t.cache_write)
                 ),
+                footnote(
+                    format!(
+                        "{} de salida · {} de entrada",
+                        format_tokens(t.output),
+                        format_tokens(t.input)
+                    ),
+                    theme,
+                ),
                 theme,
             ))
             .child(kpi(
                 "Sesiones",
                 group(t.sessions),
                 delta(t, prev, |t| t.sessions as f64),
-                format!("{} respuestas de modelos", group(t.responses)),
+                "Conversaciones distintas con un agente en este periodo.".into(),
+                footnote(
+                    format!("{} respuestas de modelos", group(t.responses)),
+                    theme,
+                ),
                 theme,
             ))
             .child(kpi(
@@ -309,15 +359,23 @@ impl Dashboard {
                 hit.map_or("—".into(), |h| format!("{:.0}%", h * 100.0)),
                 None,
                 "Parte del prompt leída de caché, mucho más barata que la entrada nueva.".into(),
+                bar(hit.unwrap_or(0.0) as f32, hex(theme.accent), theme).into_any_element(),
                 theme,
             ))
     }
 
     fn chart(&self, r: &Report, theme: &Theme) -> impl IntoElement + use<> {
-        const HEIGHT: f32 = 168.0;
+        const HEIGHT: f32 = 180.0;
         let total = |b: &Bucket| -> f64 { b.by_agent.values().map(|v| self.value(v.0, v.1)).sum() };
-        let max = r.buckets.iter().map(total).fold(0.0, f64::max);
-        let top = nice_ceiling(max);
+        let totals: Vec<f64> = r.buckets.iter().map(total).collect();
+        let max = totals.iter().copied().fold(0.0, f64::max);
+        let peak = if max > 0.0 {
+            totals.iter().position(|v| *v == max)
+        } else {
+            None
+        };
+        let (top, step) = nice_scale(max);
+        let steps = ((top / step).round() as usize).max(1);
         let n = r.buckets.len();
         // Agentes en orden fijo de paleta: el color sigue a la entidad.
         let agents: Vec<AgentKind> = AgentKind::ALL
@@ -333,6 +391,34 @@ impl Dashboard {
         };
         let label_every = n.div_ceil(12).max(1);
 
+        let weekly = r
+            .buckets
+            .first()
+            .is_some_and(|b| b.long_label.starts_with("Semana"));
+        let (title, unit) = match r.filter.range {
+            Range::Today => ("Consumo por hora", "por hora"),
+            _ if weekly => ("Consumo por semana", "por semana"),
+            _ => ("Consumo por día", "por día"),
+        };
+        let summary = peak.map(|i| {
+            // En mitad de la frase: «(09:00–10:00)», «(semana del 3 nov 2026)».
+            let long = &r.buckets[i].long_label;
+            let long = long.strip_prefix("Hoy, ").unwrap_or(long);
+            let when = long
+                .strip_prefix("Semana")
+                .map_or(long.to_string(), |rest| format!("semana{rest}"));
+            if r.filter.range == Range::Today {
+                format!("Máximo {} ({when})", self.format(max))
+            } else {
+                let average = totals.iter().sum::<f64>() / n.max(1) as f64;
+                format!(
+                    "Promedio {} {unit} · máximo {} ({when})",
+                    self.format(average),
+                    self.format(max)
+                )
+            }
+        });
+
         let columns = r.buckets.iter().enumerate().map(|(i, b)| {
             let mut segments: Vec<(AgentKind, f64)> = agents
                 .iter()
@@ -342,12 +428,13 @@ impl Dashboard {
                 })
                 .filter(|s| s.1 > 0.0)
                 .collect();
-            let mut lines = vec![(None, b.long_label.clone(), self.format(total(b)))];
+            let mut lines = vec![(None, b.long_label.clone(), self.format(totals[i]))];
             for (a, v) in &segments {
                 lines.push((Some(*a), a.label().to_string(), self.format(*v)));
             }
             segments.reverse();
-            let count = segments.len();
+            // Solo el máximo lleva su valor encima: el resto, en la pista.
+            let cap = (Some(i) == peak).then(|| self.format(max));
             div()
                 .id(("bar", i))
                 .flex_1()
@@ -360,6 +447,15 @@ impl Dashboard {
                 .rounded(px(4.))
                 .hover(|s| s.bg(hex(theme.hover)))
                 .tooltip(move |_, cx| chart_tip(lines.clone(), cx))
+                .children(cap.map(|v| {
+                    div()
+                        .pb(px(4.))
+                        .whitespace_nowrap()
+                        .text_size(px(10.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(hex(theme.muted))
+                        .child(v)
+                }))
                 .child(
                     div()
                         .w_full()
@@ -374,74 +470,77 @@ impl Dashboard {
                                 .h(px(h.max(1.5)))
                                 .bg(theme.series_color(a))
                                 // Solo el extremo del dato se redondea.
-                                .when(k == 0 || count == 1, |d| d.rounded_t(px(3.)))
+                                .when(k == 0, |d| d.rounded_t(px(4.)))
                         })),
                 )
         });
 
-        let grid = [1.0, 0.5, 0.0].map(|f| {
+        let y = |k: usize| HEIGHT * (1.0 - k as f32 / steps as f32);
+        let grid = (0..=steps).map(|k| {
             div()
                 .absolute()
                 .left_0()
                 .right_0()
-                .top(px(HEIGHT * (1.0 - f as f32)))
+                .top(px(y(k)))
                 .h(px(1.))
-                .bg(hex(theme.border))
+                .bg(theme.wash(if k == 0 { 0.16 } else { 0.06 }))
         });
-        let axis = [1.0, 0.5, 0.0].map(|f| {
+        let axis = (0..=steps).map(|k| {
             div()
                 .absolute()
                 .right_0()
-                .top(px(HEIGHT * (1.0 - f as f32) - 7.))
+                .top(px(y(k) - 7.))
+                .whitespace_nowrap()
                 .text_size(px(10.))
                 .text_color(hex(theme.faint))
-                .child(if f == 0.0 {
-                    "0".to_string()
-                } else {
-                    self.format(top * f)
-                })
+                .child(axis_label(k as f64 * step, step, top, self.metric))
         });
 
-        let title = match r.filter.range {
-            Range::Today => "Consumo por hora",
-            _ if r
-                .buckets
-                .first()
-                .is_some_and(|b| b.long_label.starts_with("Semana")) =>
-            {
-                "Consumo por semana"
-            }
-            _ => "Consumo por día",
-        };
         card(theme)
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .justify_between()
-                    .child(card_title(title, theme))
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(card_title(Icon::Chart, title, theme))
+                            .children(summary.map(|s| subtle(s, theme))),
+                    )
                     .when(agents.len() > 1, |d| {
-                        d.child(div().flex().gap(px(14.)).children(agents.iter().map(|a| {
+                        d.child(
                             div()
                                 .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .text_size(px(11.))
-                                .text_color(hex(theme.muted))
-                                .child(
+                                .gap(px(14.))
+                                .pt(px(2.))
+                                .children(agents.iter().map(|a| {
                                     div()
-                                        .size(px(8.))
-                                        .rounded(px(2.))
-                                        .bg(theme.series_color(*a)),
-                                )
-                                .child(a.label())
-                        })))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .text_size(px(11.))
+                                        .text_color(hex(theme.muted))
+                                        .child(
+                                            div()
+                                                .size(px(8.))
+                                                .rounded(px(2.))
+                                                .bg(theme.series_color(*a)),
+                                        )
+                                        .child(a.label())
+                                })),
+                        )
                     }),
             )
             .child(if max > 0.0 {
                 div()
                     .flex()
                     .gap(px(8.))
+                    // Sitio para la etiqueta del máximo.
+                    .pt(px(12.))
                     .child(
                         div()
                             .relative()
@@ -456,7 +555,7 @@ impl Dashboard {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(6.))
+                            .gap(px(8.))
                             .child(
                                 div().relative().h(px(HEIGHT)).children(grid).child(
                                     div()
@@ -494,13 +593,14 @@ impl Dashboard {
             })
     }
 
+    /// Reparto en barras horizontales. `ident` da el nombre y una marca opcional.
     fn breakdown(
         &self,
-        id: &'static str,
+        glyph: Icon,
         title: &'static str,
         slices: &[Slice],
         theme: &Theme,
-        name: impl Fn(&str) -> String,
+        ident: impl Fn(&str) -> (String, Option<AnyElement>),
         color: impl Fn(&str) -> Hsla,
     ) -> Div {
         let mut rows: Vec<&Slice> = slices.iter().collect();
@@ -518,79 +618,82 @@ impl Dashboard {
             .iter()
             .map(|s| self.value(s.cost, s.tokens))
             .fold(0.0, f64::max);
+        let sum: f64 = rows.iter().map(|s| self.value(s.cost, s.tokens)).sum();
         let body: AnyElement = if rows.is_empty() {
             empty("Sin actividad en este periodo.", theme)
         } else {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(10.))
+                .gap(px(12.))
                 .children(rows.into_iter().enumerate().map(|(i, s)| {
                     let v = self.value(s.cost, s.tokens);
                     let share = if max > 0.0 { (v / max) as f32 } else { 0.0 };
-                    let shown = if self.metric == Metric::Cost && !s.priced {
+                    let unpriced = self.metric == Metric::Cost && !s.priced;
+                    let shown = if unpriced {
                         "sin precio".to_string()
                     } else {
                         self.format(v)
                     };
+                    let part = if sum > 0.0 && !unpriced {
+                        format!(" · {:.0}% del total", v / sum * 100.0)
+                    } else {
+                        String::new()
+                    };
                     let detail = format!(
-                        "{} · {} tokens · {} respuestas",
+                        "{}{part} · {} tokens · {} respuestas",
                         s.key,
                         format_tokens(s.tokens),
                         group(s.responses)
                     );
+                    let (name, mark) = ident(&s.key);
                     div()
-                        .id((id, i))
+                        .id((title, i))
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(px(6.))
                         .tooltip(move |_, cx| tip(detail.clone().into(), cx))
                         .child(
                             div()
                                 .flex()
-                                .justify_between()
-                                .gap(px(10.))
+                                .items_center()
+                                .gap(px(8.))
                                 .text_size(px(12.))
-                                .child(div().ellipsis().child(label(name(&s.key))))
+                                .children(mark)
+                                .child(div().flex_1().ellipsis().child(label(name)))
                                 .child(div().flex_none().text_color(hex(theme.muted)).child(shown)),
                         )
-                        .child(
-                            div()
-                                .h(px(5.))
-                                .w_full()
-                                .rounded(px(2.5))
-                                .bg(hex(theme.border))
-                                .when(share > 0.0, |d| {
-                                    d.child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(share.max(0.01)))
-                                            .rounded(px(2.5))
-                                            .bg(color(&s.key)),
-                                    )
-                                }),
-                        )
+                        .child(bar(share, color(&s.key), theme))
                 }))
                 .into_any_element()
         };
         card(theme)
             .flex_1()
             .min_w_0()
-            .child(card_title(title, theme))
+            .child(card_title(glyph, title, theme))
             .child(body)
     }
 
     fn heatmap(&self, r: &Report, theme: &Theme) -> Div {
         const DAYS: [&str; 7] = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
         let max = r.heat.iter().flatten().copied().max().unwrap_or(0);
+        let blank = track(theme);
         let level = |v: u32| -> Hsla {
             if v == 0 || max == 0 {
-                return hex(theme.heat[0]);
+                return blank;
             }
             // Escala de raíz: un pico no debe borrar el resto de la semana.
             let f = (v as f32 / max as f32).sqrt();
             hex(theme.heat[1 + ((f * 4.0).ceil() as usize - 1).min(3)])
         };
+        let peak = (max > 0)
+            .then(|| {
+                r.heat
+                    .iter()
+                    .enumerate()
+                    .find_map(|(d, hours)| hours.iter().position(|v| *v == max).map(|h| (d, h)))
+            })
+            .flatten();
         let rows = r.heat.iter().enumerate().map(|(d, hours)| {
             div()
                 .flex()
@@ -598,7 +701,7 @@ impl Dashboard {
                 .gap(px(3.))
                 .child(
                     div()
-                        .w(px(28.))
+                        .w(px(30.))
                         .flex_none()
                         .text_size(px(10.))
                         .text_color(hex(theme.faint))
@@ -615,27 +718,75 @@ impl Dashboard {
                     div()
                         .id(("heat", d * 24 + h))
                         .flex_1()
-                        .h(px(15.))
+                        .min_w_0()
+                        .h(px(18.))
                         .rounded(px(3.))
                         .bg(level(*v))
                         .tooltip(move |_, cx| tip(text.clone(), cx))
                 }))
         });
+        let hours = div()
+            .flex()
+            .gap(px(3.))
+            .text_size(px(10.))
+            .text_color(hex(theme.faint))
+            .child(div().w(px(30.)).flex_none())
+            .children((0..24).map(|h| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .when(h % 6 == 0, |d| d.child(format!("{h:02}:00")))
+            }));
+        let legend = div()
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .text_size(px(10.))
+            .text_color(hex(theme.faint))
+            .child(div().pr(px(3.)).child("Menos"))
+            .children(
+                [blank]
+                    .into_iter()
+                    .chain(theme.heat[1..].iter().map(|c| hex(*c)))
+                    .map(|c| div().size(px(10.)).rounded(px(2.)).bg(c)),
+            )
+            .child(div().pl(px(3.)).child("Más"));
         card(theme)
             .flex_1()
             .min_w_0()
-            .child(card_title("Cuándo trabajan", theme))
             .child(
-                div().flex().flex_col().gap(px(3.)).children(rows).child(
-                    div()
-                        .flex()
-                        .pl(px(31.))
-                        .text_size(px(10.))
-                        .text_color(hex(theme.faint))
-                        .children(
-                            [0, 6, 12, 18].map(|h| div().flex_1().child(format!("{h:02}:00"))),
-                        ),
-                ),
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(card_title(Icon::Grid, "Cuándo trabajan", theme))
+                            .children(peak.map(|(d, h)| {
+                                subtle(
+                                    format!(
+                                        "Hora pico: {} {h:02}:00 · {} respuestas",
+                                        DAYS[d].to_lowercase(),
+                                        group(max as u64)
+                                    ),
+                                    theme,
+                                )
+                            })),
+                    )
+                    .child(legend),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .children(rows)
+                    .child(hours),
             )
     }
 
@@ -647,29 +798,33 @@ impl Dashboard {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(7.))
-                .children(r.tools.iter().map(|(name, n)| {
+                .gap(px(9.))
+                .children(r.tools.iter().enumerate().map(|(i, (name, n))| {
+                    let text: SharedString = format!(
+                        "{name} · {} {}",
+                        group(*n),
+                        if *n == 1 { "llamada" } else { "llamadas" }
+                    )
+                    .into();
                     div()
+                        .id(("tool", i))
                         .flex()
                         .items_center()
                         .gap(px(10.))
                         .text_size(px(12.))
+                        .tooltip(move |_, cx| tip(text.clone(), cx))
                         .child(
                             div()
-                                .w(px(140.))
+                                .w(relative(0.4))
                                 .flex_none()
                                 .ellipsis()
                                 .child(label(tool_name(name))),
                         )
-                        .child(
-                            div().flex_1().h(px(5.)).child(
-                                div()
-                                    .h_full()
-                                    .w(relative((*n as f32 / max as f32).max(0.01)))
-                                    .rounded(px(2.5))
-                                    .bg(hex(theme.heat[3])),
-                            ),
-                        )
+                        .child(div().flex_1().child(bar(
+                            *n as f32 / max as f32,
+                            hex(theme.heat[3]),
+                            theme,
+                        )))
                         .child(
                             div()
                                 .w(px(52.))
@@ -684,13 +839,15 @@ impl Dashboard {
         card(theme)
             .flex_1()
             .min_w_0()
-            .child(card_title("Herramientas más usadas", theme))
+            .child(card_title(Icon::Terminal, "Herramientas más usadas", theme))
             .child(body)
     }
 
     fn sessions(&self, r: &Report, theme: &Theme) -> Div {
         let now = chrono::Utc::now().timestamp_millis();
-        let rows = r.sessions.iter().map(|s| {
+        let hover = hex(theme.hover);
+        let line = theme.wash(0.06);
+        let rows = r.sessions.iter().enumerate().map(|(i, s)| {
             let kind = AgentKind::from_id(&s.agent);
             let cell = |w: f32, text: String| {
                 div()
@@ -701,14 +858,22 @@ impl Dashboard {
                     .child(text)
             };
             div()
+                .id(("session", i))
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .h(px(30.))
+                .h(px(34.))
+                .px(px(8.))
                 .border_t_1()
-                .border_color(hex(theme.border))
+                .border_color(line)
                 .text_size(px(12.))
-                .children(kind.map(|k| agent_badge(k, px(18.), theme)))
+                .hover(move |s| s.bg(hover))
+                .child(
+                    div()
+                        .w(px(20.))
+                        .flex_none()
+                        .children(kind.map(|k| agent_badge(k, px(20.), theme))),
+                )
                 .child(
                     div()
                         .w(px(180.))
@@ -749,9 +914,11 @@ impl Dashboard {
                         .items_center()
                         .gap(px(10.))
                         .h(px(24.))
+                        .px(px(8.))
                         .text_size(px(10.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(hex(theme.faint))
-                        .child(div().w(px(18.)).flex_none())
+                        .child(div().w(px(20.)).flex_none())
                         .child(div().w(px(180.)).flex_none().child("Proyecto"))
                         .child(div().flex_1().child("Modelo"))
                         .child(header(80., "Tokens"))
@@ -763,10 +930,11 @@ impl Dashboard {
                 .into_any_element()
         };
         card(theme)
-            .child(card_title("Sesiones recientes", theme))
+            .child(card_title(Icon::History, "Sesiones recientes", theme))
             .child(body)
     }
 
+    /// Tiempo de los agentes abiertos en paneles: va dentro de «Por agente».
     fn runs(&self, r: &Report, theme: &Theme) -> Div {
         let body: AnyElement = if r.runs.is_empty() {
             empty(
@@ -777,102 +945,138 @@ impl Dashboard {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(10.))
-                .children(r.runs.iter().map(|(agent, open, busy)| {
+                .gap(px(12.))
+                .children(r.runs.iter().enumerate().map(|(i, (agent, open, busy))| {
                     let kind = AgentKind::from_id(agent);
-                    let pct = if *open > 0 {
-                        *busy as f64 * 100.0 / *open as f64
+                    let share = if *open > 0 {
+                        *busy as f32 / *open as f32
                     } else {
                         0.0
                     };
+                    let text: SharedString = format!(
+                        "Trabajó {} de {} abierto ({:.0}%)",
+                        format_span(*busy),
+                        format_span(*open),
+                        share * 100.0
+                    )
+                    .into();
                     div()
+                        .id(("run", i))
                         .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(12.))
-                        .children(kind.map(|k| agent_badge(k, px(18.), theme)))
+                        .flex_col()
+                        .gap(px(6.))
+                        .tooltip(move |_, cx| tip(text.clone(), cx))
                         .child(
-                            div().flex_1().min_w_0().ellipsis().child(label(
-                                kind.map_or(agent.clone(), |k| k.label().to_string()),
-                            )),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(12.))
+                                .children(kind.map(|k| agent_badge(k, px(18.), theme)))
+                                .child(div().flex_1().min_w_0().ellipsis().child(label(
+                                    kind.map_or(agent.clone(), |k| k.label().to_string()),
+                                )))
+                                .child(div().flex_none().text_color(hex(theme.muted)).child(
+                                    format!("{} de {}", format_span(*busy), format_span(*open)),
+                                )),
                         )
-                        .child(div().text_color(hex(theme.muted)).child(format!(
-                            "{} activo de {} ({pct:.0}%)",
-                            format_span(*busy),
-                            format_span(*open)
-                        )))
+                        .child(bar(
+                            share,
+                            kind.map_or(hex(theme.faint), |k| theme.series_color(k)),
+                            theme,
+                        ))
                 }))
                 .into_any_element()
         };
-        card(theme)
-            .flex_1()
-            .min_w_0()
-            .child(card_title("Tiempo en Larviterm", theme))
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .mt(px(4.))
+            .pt(px(16.))
+            .border_t_1()
+            .border_color(theme.wash(0.06))
+            .child(card_title(Icon::Clock, "Tiempo en Larviterm", theme))
             .child(body)
+    }
+
+    fn body(&self, r: &Report, theme: &Theme) -> AnyElement {
+        let accent = hex(theme.heat[3]);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(self.kpis(r, theme))
+            .child(self.chart(r, theme))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .child(
+                        self.breakdown(
+                            Icon::Agent,
+                            "Por agente",
+                            &r.agents,
+                            theme,
+                            |k| match AgentKind::from_id(k) {
+                                Some(a) => (
+                                    a.label().to_string(),
+                                    Some(agent_badge(a, px(18.), theme).into_any_element()),
+                                ),
+                                None => (k.to_string(), None),
+                            },
+                            |k| {
+                                AgentKind::from_id(k)
+                                    .map_or(hex(theme.faint), |a| theme.series_color(a))
+                            },
+                        )
+                        .child(self.runs(r, theme)),
+                    )
+                    .child(self.breakdown(
+                        Icon::Layers,
+                        "Por modelo",
+                        &r.models,
+                        theme,
+                        |k| (k.to_string(), None),
+                        |_| accent,
+                    ))
+                    .child(self.breakdown(
+                        Icon::Folder,
+                        "Por proyecto",
+                        &r.projects,
+                        theme,
+                        |k| (short_path(k), None),
+                        |_| accent,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .child(self.heatmap(r, theme))
+                    .child(self.tools(r, theme)),
+            )
+            .child(self.sessions(r, theme))
+            .into_any_element()
     }
 }
 
 impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let usage = self.usage.read(cx);
-        let (report, error, enabled) = (usage.report.clone(), usage.error.clone(), usage.enabled());
+        let (report, error, enabled) = {
+            let usage = self.usage.read(cx);
+            (usage.report.clone(), usage.error.clone(), usage.enabled())
+        };
+        let header = self.header(report.as_deref(), cx);
         let body: AnyElement = match (report, error) {
-            _ if !enabled => empty(
-                "Las estadísticas están desactivadas. Actívalas en Configuración → Agentes.",
+            _ if !enabled => placeholder(
+                "Las estadísticas están desactivadas. Actívalas en Configuración → Agentes.".into(),
                 &theme,
             ),
-            (_, Some(e)) => empty_owned(format!("No se pudo leer el uso: {e}"), &theme),
-            (None, None) => empty("Leyendo los registros de tus agentes…", &theme),
-            (Some(r), None) => div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .child(self.agent_filters(&r, cx))
-                .child(self.kpis(&r, &theme))
-                .child(self.chart(&r, &theme))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(12.))
-                        .child(self.breakdown(
-                            "by-agent",
-                            "Por agente",
-                            &r.agents,
-                            &theme,
-                            |k| AgentKind::from_id(k).map_or(k.to_string(), |a| a.label().into()),
-                            |k| {
-                                AgentKind::from_id(k)
-                                    .map_or(hex(theme.faint), |a| theme.series_color(a))
-                            },
-                        ))
-                        .child(self.breakdown(
-                            "by-model",
-                            "Por modelo",
-                            &r.models,
-                            &theme,
-                            |k| k.to_string(),
-                            |_| hex(theme.heat[3]),
-                        ))
-                        .child(self.breakdown(
-                            "by-project",
-                            "Por proyecto",
-                            &r.projects,
-                            &theme,
-                            short_path,
-                            |_| hex(theme.heat[3]),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(12.))
-                        .child(self.heatmap(&r, &theme))
-                        .child(self.tools(&r, &theme))
-                        .child(self.runs(&r, &theme)),
-                )
-                .child(self.sessions(&r, &theme))
-                .into_any_element(),
+            (_, Some(e)) => placeholder(format!("No se pudo leer el uso: {e}"), &theme),
+            (None, None) => placeholder("Leyendo los registros de tus agentes…".into(), &theme),
+            (Some(r), None) => self.body(&r, &theme),
         };
 
         div()
@@ -890,8 +1094,11 @@ impl Render for Dashboard {
                 div()
                     .flex_none()
                     .px(px(20.))
-                    .py(px(14.))
-                    .child(self.header(cx)),
+                    .pt(px(16.))
+                    .pb(px(14.))
+                    .border_b_1()
+                    .border_color(hex(theme.border))
+                    .child(header),
             )
             .child(
                 div()
@@ -901,7 +1108,7 @@ impl Render for Dashboard {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .px(px(20.))
-                    .pb(px(20.))
+                    .py(px(16.))
                     .child(body)
                     .child(scrollbar("stats-bar", &self.scroll)),
             )
@@ -912,31 +1119,99 @@ fn card(theme: &Theme) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(12.))
-        .p(px(14.))
+        .gap(px(14.))
+        .p(px(16.))
         .rounded(px(10.))
         .bg(hex(theme.raised))
 }
 
-fn card_title(text: &'static str, theme: &Theme) -> Div {
+fn card_title(glyph: Icon, text: &'static str, theme: &Theme) -> Div {
     div()
-        .text_size(px(12.))
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .text_size(px(13.))
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(hex(theme.muted))
+        .text_color(hex(theme.text))
+        .child(icon(glyph, 14., hex(theme.muted)))
         .child(text)
 }
 
-fn empty(text: &'static str, theme: &Theme) -> AnyElement {
-    empty_owned(text.to_string(), theme)
+/// Resumen de una línea bajo el título de una tarjeta.
+fn subtle(text: String, theme: &Theme) -> Div {
+    div()
+        .text_size(px(11.))
+        .text_color(hex(theme.faint))
+        .child(text)
 }
 
-fn empty_owned(text: String, theme: &Theme) -> AnyElement {
+/// Pista de las barras y medidores, y celdas vacías del mapa de calor.
+fn track(theme: &Theme) -> Hsla {
+    theme.wash(0.07)
+}
+
+/// Barra fina de 0 a 1 sobre su pista.
+fn bar(fraction: f32, color: Hsla, theme: &Theme) -> Div {
+    div()
+        .w_full()
+        .h(px(6.))
+        .rounded_full()
+        .bg(track(theme))
+        .when(fraction > 0.0, |d| {
+            d.child(
+                div()
+                    .h_full()
+                    .w(relative(fraction.clamp(0.01, 1.0)))
+                    .rounded_full()
+                    .bg(color),
+            )
+        })
+}
+
+fn empty(text: &'static str, theme: &Theme) -> AnyElement {
     div()
         .py(px(10.))
         .text_size(px(12.))
         .text_color(hex(theme.faint))
         .child(text)
         .into_any_element()
+}
+
+/// Mensaje que ocupa el panel entero cuando aún no hay informe.
+fn placeholder(text: String, theme: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(12.))
+        .py(px(96.))
+        .text_size(px(13.))
+        .text_color(hex(theme.muted))
+        .child(icon(Icon::Chart, 28., hex(theme.faint)))
+        .child(text)
+        .into_any_element()
+}
+
+/// Qué abarca el informe y con qué se comparan las variaciones.
+fn period(r: &Report) -> String {
+    match (r.filter.range, r.buckets.first(), r.buckets.last()) {
+        (Range::Today, ..) => "Hoy, frente a ayer a la misma hora".into(),
+        (Range::All, Some(first), _) => format!(
+            "Todo el historial, desde el {}",
+            first
+                .long_label
+                .strip_prefix("Semana del ")
+                .unwrap_or(&first.label)
+        ),
+        (Range::All, None, _) => "Todo el historial".into(),
+        (range, Some(first), Some(last)) => format!(
+            "Del {} al {}, frente a los {} anteriores",
+            first.label,
+            last.label,
+            range.label()
+        ),
+        _ => String::new(),
+    }
 }
 
 /// Variación respecto al mismo tramo del periodo anterior, en %.
@@ -946,43 +1221,75 @@ fn delta(now: &Totals, prev: Option<&Totals>, f: impl Fn(&Totals) -> f64) -> Opt
 }
 
 fn kpi(
-    label: &'static str,
+    title: &'static str,
     value: String,
     delta: Option<f64>,
     detail: String,
+    footer: AnyElement,
     theme: &Theme,
 ) -> impl IntoElement + use<> {
     let detail: SharedString = detail.into();
     card(theme)
-        .id(label)
+        .id(title)
         .flex_1()
         .min_w_0()
-        .gap(px(6.))
+        .gap(px(8.))
         .tooltip(move |_, cx| tip(detail.clone(), cx))
-        .child(card_title(label, theme))
         .child(
             div()
                 .flex()
-                .items_baseline()
+                .items_center()
+                .justify_between()
                 .gap(px(8.))
+                .h(px(20.))
                 .child(
                     div()
-                        .text_size(px(26.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(value),
+                        .ellipsis()
+                        .text_size(px(12.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(hex(theme.muted))
+                        .child(label(title)),
                 )
-                .children(delta.map(|d| {
-                    // Más o menos uso no es «bueno» ni «malo»: tono neutro.
-                    let arrow = if d >= 0.0 { "↑" } else { "↓" };
-                    div().text_size(px(11.)).text_color(hex(theme.muted)).child(
-                        if d.abs() >= 1000.0 {
-                            format!("{arrow} ×{:.0}", d / 100.0 + 1.0)
-                        } else {
-                            format!("{arrow} {:.0}%", d.abs())
-                        },
-                    )
-                })),
+                .children(delta.map(|d| delta_pill(d, theme))),
         )
+        .child(
+            div()
+                .text_size(px(28.))
+                .line_height(px(34.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(value),
+        )
+        .child(div().flex().items_center().h(px(16.)).child(footer))
+}
+
+fn delta_pill(d: f64, theme: &Theme) -> Div {
+    // Más o menos uso no es «bueno» ni «malo»: tono neutro.
+    let arrow = if d >= 0.0 { "↑" } else { "↓" };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(20.))
+        .px(px(7.))
+        .rounded_full()
+        .bg(theme.wash(0.07))
+        .text_size(px(11.))
+        .text_color(hex(theme.muted))
+        .child(if d.abs() >= 1000.0 {
+            format!("{arrow} ×{:.0}", d / 100.0 + 1.0)
+        } else {
+            format!("{arrow} {:.0}%", d.abs())
+        })
+}
+
+fn footnote(text: String, theme: &Theme) -> AnyElement {
+    div()
+        .flex_1()
+        .ellipsis()
+        .text_size(px(11.))
+        .text_color(hex(theme.faint))
+        .child(label(text))
+        .into_any_element()
 }
 
 struct ChartTip(Vec<(Option<AgentKind>, String, String)>);
@@ -1028,17 +1335,60 @@ fn chart_tip(lines: Vec<(Option<AgentKind>, String, String)>, cx: &mut App) -> g
     cx.new(|_| ChartTip(lines)).into()
 }
 
-/// Tope «redondo» para el eje.
-fn nice_ceiling(max: f64) -> f64 {
-    if max <= 0.0 {
-        return 1.0;
+/// Escala «redonda» del eje: (tope, paso), con unas cuatro divisiones.
+fn nice_scale(max: f64) -> (f64, f64) {
+    if max <= 0.0 || !max.is_finite() {
+        return (1.0, 0.5);
     }
-    let base = 10f64.powf(max.log10().floor());
-    [1.0, 2.0, 2.5, 5.0, 10.0]
+    let rough = max / 4.0;
+    let base = 10f64.powf(rough.log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
         .into_iter()
         .map(|m| m * base)
-        .find(|v| *v >= max)
-        .unwrap_or(max)
+        .find(|s| *s >= rough * (1.0 - 1e-9))
+        .unwrap_or(10.0 * base);
+    let top = (max / step - 1e-9).ceil().max(1.0) * step;
+    (top, step)
+}
+
+/// Decimales que necesita `x` para escribirse exacto (hasta 4).
+fn decimals(x: f64) -> usize {
+    (0..4)
+        .find(|d| {
+            let s = x * 10f64.powi(*d as i32);
+            (s - s.round()).abs() < 1e-6 * s.abs().max(1.0)
+        })
+        .unwrap_or(4)
+}
+
+/// Marca del eje vertical: sin decimales de más («$150», no «$150.00»).
+fn axis_label(v: f64, step: f64, top: f64, metric: Metric) -> String {
+    if v == 0.0 {
+        return "0".into();
+    }
+    match metric {
+        Metric::Cost => match decimals(step) {
+            0 => format!("${}", group(v.round() as u64)),
+            d => {
+                let d = d.max(2);
+                format!("${v:.d$}")
+            }
+        },
+        Metric::Tokens => {
+            let (unit, suffix) = if top >= 1e6 {
+                (1e6, "M")
+            } else if top >= 1e3 {
+                (1e3, "K")
+            } else {
+                (1.0, "")
+            };
+            let x = v / unit;
+            match decimals(step / unit) {
+                0 => format!("{}{suffix}", group(x.round() as u64)),
+                d => format!("{x:.d$}{suffix}"),
+            }
+        }
+    }
 }
 
 /// `mcp__servidor__herramienta` → `herramienta (servidor)`
@@ -1072,12 +1422,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn axis_ceiling() {
-        assert_eq!(nice_ceiling(0.0), 1.0);
-        assert_eq!(nice_ceiling(7.0), 10.0);
-        assert_eq!(nice_ceiling(21.0), 25.0);
-        assert_eq!(nice_ceiling(100.0), 100.0);
-        assert!(nice_ceiling(1234.0) >= 1234.0);
+    fn axis_scale() {
+        assert_eq!(nice_scale(0.0), (1.0, 0.5));
+        assert_eq!(nice_scale(142.1), (150.0, 50.0));
+        assert_eq!(nice_scale(100.0), (100.0, 25.0));
+        assert_eq!(nice_scale(7.0), (8.0, 2.0));
+        let (top, step) = nice_scale(1_064_000_000.0);
+        assert!(top >= 1_064_000_000.0 && (top / step) <= 5.0);
+    }
+
+    #[test]
+    fn axis_labels() {
+        assert_eq!(axis_label(0.0, 50.0, 150.0, Metric::Cost), "0");
+        assert_eq!(axis_label(150.0, 50.0, 150.0, Metric::Cost), "$150");
+        assert_eq!(axis_label(5.0, 2.5, 10.0, Metric::Cost), "$5.00");
+        assert_eq!(axis_label(0.5, 0.25, 1.0, Metric::Cost), "$0.50");
+        assert_eq!(axis_label(1e9, 5e8, 1.5e9, Metric::Tokens), "1,000M");
+        assert_eq!(axis_label(1.5e6, 5e5, 2e6, Metric::Tokens), "1.5M");
+        assert_eq!(axis_label(2e4, 1e4, 4e4, Metric::Tokens), "20K");
     }
 
     #[test]
