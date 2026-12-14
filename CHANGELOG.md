@@ -1,5 +1,11 @@
 # Registro de cambios
 
+## 0.19.0
+
+- La pantalla de estadísticas (⌘U) tiene un diseño nuevo. Arriba quedan juntos y siempre a la vista todos los filtros (agente, costo o tokens, periodo), con una línea que dice qué periodo ves y con cuál se compara. Las tarjetas de resumen muestran la variación en una etiqueta y, debajo, lo que antes solo salía al pasar el ratón: los tokens de salida y de entrada, las respuestas de los modelos o los tokens sin precio. Los aciertos de caché llevan una barra.
+- La gráfica de consumo usa un eje con números redondos ($50, $100, $150) y aprovecha mejor la altura. Marca el valor del día, la hora o la semana de más consumo, y arriba resume el promedio y el máximo.
+- «Tiempo en Larviterm» pasa a la tarjeta «Por agente», donde cada agente lleva su icono. Al pasar el ratón por un agente, un modelo o un proyecto se ve su parte del total. «Cuándo trabajan» muestra también las horas sin actividad, una leyenda de la escala y la hora pico, y «Herramientas más usadas» ya no corta los nombres. Las tarjetas llevan icono y las filas de «Sesiones recientes» se resaltan al pasar el ratón.
+
 ## 0.18.0
 
 - En un repositorio git, el editor muestra dentro del archivo lo que cambió desde el último commit, como un diff: las líneas quitadas aparecen en rojo en su sitio (con su resaltado, sin número y sin poder editarlas) y las nuevas o modificadas en verde. En una línea modificada, la parte exacta que cambió se marca más fuerte. Se compara con lo que tienes en el editor, guardado o no, y se pone al día solo al hacer un commit o cambiar de rama, también desde fuera de la app.
