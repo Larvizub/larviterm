@@ -233,6 +233,48 @@ mod mac {
         }
     }
 
+    /// Trabajo de los agentes en curso. Mientras viva, macOS no frena la app
+    /// aunque esté oculta (App Nap) y, con `awake`, no duerme la Mac por
+    /// inactividad; la pantalla sí puede apagarse. Cerrar la tapa o elegir
+    /// «Reposo» la duerme igual.
+    pub struct Activity(StrongPtr);
+
+    impl Activity {
+        pub const REASON: &str = "Agentes trabajando en Larviterm";
+
+        pub fn begin(awake: bool) -> Self {
+            // Los valores de `NSActivityOptions`.
+            const IDLE_SYSTEM_SLEEP_DISABLED: u64 = 1 << 20;
+            const USER_INITIATED: u64 = 0x00FF_FFFF | IDLE_SYSTEM_SLEEP_DISABLED;
+            let options = if awake {
+                USER_INITIATED
+            } else {
+                USER_INITIATED & !IDLE_SYSTEM_SLEEP_DISABLED
+            };
+            let text = std::ffi::CString::new(Self::REASON).unwrap();
+            // SAFETY: NSProcessInfo admite llamadas desde cualquier hilo; el
+            // testigo se retiene hasta `endActivity:`.
+            let token = objc::rc::autoreleasepool(|| unsafe {
+                let reason: Id = msg_send![class!(NSString), alloc];
+                let reason = StrongPtr::new(msg_send![reason, initWithUTF8String: text.as_ptr()]);
+                let info: Id = msg_send![class!(NSProcessInfo), processInfo];
+                let token: Id = msg_send![info, beginActivityWithOptions: options reason: *reason];
+                StrongPtr::retain(token)
+            });
+            Self(token)
+        }
+    }
+
+    impl Drop for Activity {
+        fn drop(&mut self) {
+            // SAFETY: el testigo es el que devolvió `beginActivityWithOptions:`.
+            objc::rc::autoreleasepool(|| unsafe {
+                let info: Id = msg_send![class!(NSProcessInfo), processInfo];
+                let _: () = msg_send![info, endActivity: *self.0];
+            });
+        }
+    }
+
     /// Número sobre el icono del Dock; 0 lo quita.
     pub fn set_badge(count: usize) {
         // SAFETY: hilo principal; la cadena se libera al final del bloque.
@@ -285,6 +327,9 @@ mod win {
     use std::os::windows::ffi::OsStrExt;
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::System::Power::{
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+    };
     use windows_sys::Win32::UI::Shell::{
         FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
         SHFileOperationW,
@@ -336,6 +381,34 @@ mod win {
     /// En Windows el aviso es el parpadeo de `request_attention`.
     pub fn set_badge(_count: usize) {}
 
+    /// Trabajo de los agentes en curso. Mientras viva, y con `awake`, Windows
+    /// no suspende el equipo por inactividad; la pantalla sí puede apagarse.
+    /// Elegir «Suspender» o cerrar la tapa lo suspende igual.
+    ///
+    /// El estado es del hilo que lo pide: se crea y se suelta en el de la interfaz.
+    pub struct Activity {
+        awake: bool,
+    }
+
+    impl Activity {
+        pub fn begin(awake: bool) -> Self {
+            if awake {
+                // SAFETY: solo cambia el estado de energía de este hilo.
+                unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+            }
+            Self { awake }
+        }
+    }
+
+    impl Drop for Activity {
+        fn drop(&mut self) {
+            if self.awake {
+                // SAFETY: vuelve al estado normal del hilo.
+                unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+            }
+        }
+    }
+
     /// Mueve un archivo o carpeta a la papelera de reciclaje.
     pub fn trash(path: &std::path::Path) -> Result<(), String> {
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
@@ -384,6 +457,32 @@ mod tests {
     fn native_window_drag_is_disabled() {
         assert!(super::disable_native_window_drag());
         assert!(super::disable_native_window_drag(), "dos veces da igual");
+    }
+
+    /// `pmset` lista lo que impide el reposo: la actividad sale con su motivo
+    /// mientras vive, y solo si la pide despierta.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn activity_keeps_the_mac_awake() {
+        use super::Activity;
+        let blocking_sleep = || {
+            let out = std::process::Command::new("pmset")
+                .args(["-g", "assertions"])
+                .output()
+                .unwrap();
+            let me = format!("pid {}(", std::process::id());
+            String::from_utf8_lossy(&out.stdout).lines().any(|l| {
+                l.contains(&me)
+                    && l.contains(Activity::REASON)
+                    && l.contains("PreventUserIdleSystemSleep")
+            })
+        };
+        let awake = Activity::begin(true);
+        assert!(blocking_sleep());
+        drop(awake);
+        assert!(!blocking_sleep(), "al soltarla deja de impedirlo");
+        let _nap = Activity::begin(false);
+        assert!(!blocking_sleep(), "sin `awake` la Mac duerme");
     }
 
     /// Prueba manual: deja un archivo en la papelera.

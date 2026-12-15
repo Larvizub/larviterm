@@ -4,6 +4,7 @@
 //!   wait <ms> · key <atajo> · type <texto> · enter · shot <ruta.png>
 //!   resize <ancho> <alto> · move|down|up <x> <y> · scroll <x> <y> <líneas> · quit
 //!   titlebar <x> <y>: si macOS movería la ventana al arrastrar desde ahí
+//!   close: pulsa el botón rojo de la ventana
 
 use std::ffi::{CString, c_void};
 use std::time::Duration;
@@ -62,6 +63,11 @@ fn native(verb: &str, rest: &str) -> bool {
         "post" => post_click(n[0], n[1], 1),
         // Pulsa un botón del aviso nativo abierto.
         "answer" => answer(rest),
+        // Como el botón rojo de la ventana.
+        "close" => unsafe {
+            let null: Id = std::ptr::null_mut();
+            let _: () = msg_send![ns_window(), performClose: null];
+        },
         "double" => {
             post_click(n[0], n[1], 1);
             post_click(n[0], n[1], 2);

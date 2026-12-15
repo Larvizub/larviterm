@@ -82,6 +82,8 @@ pub struct AgentsConfig {
     pub index_sessions: bool,
     /// Conocer el uso del plan (sesión y semana) a través de Claude Code.
     pub plan_limits: bool,
+    /// Que el equipo no entre en reposo por inactividad mientras un agente trabaja.
+    pub keep_awake: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -198,6 +200,7 @@ impl Default for AgentsConfig {
             track_usage: true,
             index_sessions: true,
             plan_limits: true,
+            keep_awake: true,
         }
     }
 }
@@ -236,6 +239,7 @@ diff = true             # lo que cambió desde el último commit, en rojo y verd
 track_usage = true      # leer los registros locales para las estadísticas
 plan_limits = true      # uso de tu plan; añade una línea de estado a los claude de Larviterm
 index_sessions = true   # índice local del historial de sesiones; false lo borra
+keep_awake = true       # sin reposo por inactividad mientras un agente trabaja
 
 [git]
 auto_fetch = false        # consultar el remoto cada 5 minutos

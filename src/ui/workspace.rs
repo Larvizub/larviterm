@@ -57,6 +57,14 @@ const MIN_SIDE_WIDTH: f32 = 300.0;
 /// Cuánto tienen que llevar en espera todos los agentes antes de reiniciar para
 /// actualizar: algunos solo se sabe que trabajan porque escriben en pantalla.
 const RESTART_QUIET_MS: i64 = 8_000;
+/// Qué pasa al dejar los agentes en segundo plano (ver `keep_in_background`).
+const BACKGROUND_NOTE: &str = if cfg!(target_os = "macos") {
+    "En segundo plano, Larviterm oculta la ventana sin cerrar nada y el Dock avisa al \
+     terminar."
+} else {
+    "En segundo plano, Larviterm minimiza la ventana sin cerrar nada y la barra de \
+     tareas avisa al terminar."
+};
 
 pub struct Tab {
     pub id: u64,
@@ -205,6 +213,9 @@ pub struct Root {
     pub(super) tick: usize,
     installed_agents: Vec<AgentKind>,
     badge: usize,
+    /// Mientras algún agente trabaja: sin App Nap y, si se pide, sin reposo.
+    /// Guarda si impide el reposo, para rehacerla cuando cambia el ajuste.
+    activity: Option<(bool, platform::Activity)>,
     dirty: bool,
     quitting: bool,
     /// Al salir, instalar la actualización preparada y volver a abrir la app.
@@ -307,6 +318,7 @@ impl Root {
             tick: 0,
             installed_agents: installed_agents(),
             badge: 0,
+            activity: None,
             dirty: false,
             quitting: false,
             install_on_quit: false,
@@ -462,6 +474,7 @@ impl Root {
                 last_scan = now;
                 let applied = this.update_in(cx, |r, window, cx| {
                     r.apply_scan(found, elapsed, window, cx);
+                    r.update_activity(cx);
                     r.restart_if_idle(window, cx);
                     if std::mem::take(&mut r.dirty) {
                         r.save(cx);
@@ -1823,6 +1836,28 @@ impl Root {
         }
     }
 
+    /// Con algún agente trabajando, que el sistema no frene la app ni, con
+    /// `agents.keep_awake`, duerma el equipo por inactividad. Los que esperan
+    /// una respuesta no cuentan: sin el usuario no avanzan.
+    fn update_activity(&mut self, cx: &App) {
+        let running = self.panes.values().any(|p| {
+            let v = p.view.read(cx);
+            v.process
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.state == AgentState::Working)
+        }) || self
+            .manuals
+            .values()
+            .any(|m| m.view.read(cx).state() == Some(AgentState::Working));
+        let wanted = running.then(|| Settings::get(cx).config.agents.keep_awake);
+        if self.activity.as_ref().map(|(awake, _)| *awake) != wanted {
+            // La anterior se suelta antes de pedir la nueva.
+            self.activity = None;
+            self.activity = wanted.map(|awake| (awake, platform::Activity::begin(awake)));
+        }
+    }
+
     /// El Dock muestra cuántos paneles esperan al usuario.
     fn update_badge(&mut self, cx: &App) {
         let count = self
@@ -2920,24 +2955,19 @@ impl Root {
         self.quit(false, window, cx);
     }
 
-    /// Sale con las mismas preguntas de siempre (cambios sin guardar, agentes
-    /// trabajando). Con `update`, antes instala la versión preparada.
+    /// Sale con las mismas preguntas de siempre (agentes trabajando, cambios sin
+    /// guardar). Con `update`, antes instala la versión preparada.
     fn quit(&mut self, update: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.install_on_quit = update;
-        let editors: Vec<PaneId> = self.editors.keys().copied().collect();
-        self.guard_unsaved(&editors, window, cx, |root, window, cx| {
-            root.quit_saved(window, cx)
-        });
-    }
-
-    fn quit_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let working = self.working_agents(cx);
         if working == 0 {
-            return self.finish_quit(cx);
+            return self.quit_unsaved(window, cx);
         }
+        // Los agentes van primero: si siguen en segundo plano, no se cierra nada
+        // y no hace falta preguntar por los archivos sin guardar.
         let title = format!("Hay {} trabajando", plural_agents(working));
         let resume = Settings::get(cx).config.window.restore_session;
-        if self.install_on_quit {
+        if update {
             let detail = if resume {
                 "Larviterm puede esperar a que terminen y reiniciarse solo. Si reinicias \
                  ahora, se interrumpe lo que están haciendo. En los dos casos, al volver \
@@ -2955,27 +2985,56 @@ impl Root {
             );
             cx.spawn_in(window, async move |this, cx| {
                 let answer = answer.await;
-                let _ = this.update(cx, |root, cx| match answer {
+                let _ = this.update_in(cx, |root, window, cx| match answer {
                     Ok(0) => root.wait_for_agents(cx),
-                    Ok(1) => root.finish_quit(cx),
+                    Ok(1) => root.quit_unsaved(window, cx),
                     _ => root.install_on_quit = false,
                 });
             })
             .detach();
             return;
         }
-        let detail = if resume {
-            "Al salir se interrumpen. Cuando vuelvas a abrir Larviterm, cada uno retoma \
-             su conversación."
-        } else {
-            "Al salir se terminan sus procesos."
-        };
-        self.confirm(
-            Some((title, detail.into(), "Salir")),
-            window,
-            cx,
-            |root, _, cx| root.finish_quit(cx),
+        let detail = format!(
+            "{BACKGROUND_NOTE} Si sales, lo que está en curso se interrumpe{}",
+            if resume {
+                "; cuando vuelvas a abrir Larviterm, se retoma cada conversación."
+            } else {
+                " y se terminan los procesos de los agentes."
+            }
         );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some(&detail),
+            &["Seguir en segundo plano", "Salir", "Cancelar"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |root, window, cx| match answer {
+                Ok(0) => root.keep_in_background(window, cx),
+                Ok(1) => root.quit_unsaved(window, cx),
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    /// Sale después de preguntar por los archivos sin guardar.
+    fn quit_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editors: Vec<PaneId> = self.editors.keys().copied().collect();
+        self.guard_unsaved(&editors, window, cx, |root, _, cx| root.finish_quit(cx));
+    }
+
+    /// Quita la ventana de la vista sin cerrar nada: los agentes siguen y avisan
+    /// al terminar, como con la ventana en segundo plano.
+    fn keep_in_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // En Windows, GPUI no sabe ocultar la app.
+        if cfg!(target_os = "macos") {
+            cx.hide();
+        } else {
+            window.minimize_window();
+        }
     }
 
     /// Agentes y paneles en Modo Manual que trabajan o esperan una respuesta.

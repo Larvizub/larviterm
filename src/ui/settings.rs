@@ -582,6 +582,16 @@ impl SettingsView {
                 self.switch("agents.index_sessions", c.agents.index_sessions, theme, cx),
                 theme,
             ))
+            .child(row(
+                "Mantener el equipo despierto",
+                if cfg!(target_os = "macos") {
+                    "Mientras un agente trabaja, la Mac no entra en reposo por inactividad; la pantalla sí puede apagarse. Cerrar la tapa o elegir «Reposo» la duerme igual."
+                } else {
+                    "Mientras un agente trabaja, el equipo no se suspende por inactividad; la pantalla sí puede apagarse. Elegir «Suspender» o cerrar la tapa lo suspende igual."
+                },
+                self.switch("agents.keep_awake", c.agents.keep_awake, theme, cx),
+                theme,
+            ))
             .child(heading("Agentes reconocidos", theme))
             .children(list)
             .child(self.prices.clone())
