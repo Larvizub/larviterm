@@ -1,5 +1,10 @@
 # Registro de cambios
 
+## 0.20.0
+
+- Mientras un agente trabaja, el equipo no entra en reposo por inactividad; la pantalla sí puede apagarse. Los agentes que esperan tu respuesta no cuentan, y al terminar el último el equipo vuelve a dormir con normalidad. Cerrar la tapa o elegir «Reposo» lo duerme igual. Se desactiva en Configuración → Agentes, «Mantener el equipo despierto». En macOS, además, el sistema ya no frena la app mientras está oculta.
+- Al cerrar la ventana o salir con agentes trabajando, el aviso ofrece «Seguir en segundo plano»: no se cierra nada y los agentes terminan su tarea. En macOS la ventana se oculta y vuelve con un clic en el icono del Dock, que avisa cuando terminan; en Windows se minimiza y parpadea en la barra de tareas. Este aviso sale ahora antes que el de los archivos sin guardar.
+
 ## 0.19.0
 
 - La pantalla de estadísticas (⌘U) tiene un diseño nuevo. Arriba quedan juntos y siempre a la vista todos los filtros (agente, costo o tokens, periodo), con una línea que dice qué periodo ves y con cuál se compara. Las tarjetas de resumen muestran la variación en una etiqueta y, debajo, lo que antes solo salía al pasar el ratón: los tokens de salida y de entrada, las respuestas de los modelos o los tokens sin precio. Los aciertos de caché llevan una barra.
